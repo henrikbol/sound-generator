@@ -7,6 +7,8 @@ from sound_generator.dsp import (
     MODAL_MATERIALS,
     NOISE_COLORS,
     RISER_DIRECTIONS,
+    VOICE_TYPES,
+    VOWELS,
     WAVEFORMS,
     NoiseColor,
 )
@@ -25,6 +27,7 @@ from sound_generator.tones import (
     generate_harmonics,
     generate_random_audio,
 )
+from sound_generator.vocal import generate_choir, generate_talk, generate_vocal
 from sound_generator.wav import write_wav
 
 __all__ = [
@@ -34,11 +37,14 @@ __all__ = [
     "MODAL_MATERIALS",
     "NOISE_COLORS",
     "RISER_DIRECTIONS",
+    "VOICE_TYPES",
+    "VOWELS",
     "WAVEFORMS",
     "NoiseColor",
     "apply_adsr",
     "apply_effects",
     "generate_bytebeat",
+    "generate_choir",
     "generate_crackle",
     "generate_drum",
     "generate_fm",
@@ -49,5 +55,7 @@ __all__ = [
     "generate_random_audio",
     "generate_riser",
     "generate_swarm",
+    "generate_talk",
+    "generate_vocal",
     "write_wav",
 ]

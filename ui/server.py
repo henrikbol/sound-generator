@@ -14,10 +14,10 @@ import uvicorn
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 import sound_generator as generate
-from sound_generator import databend
+from sound_generator import databend, vocal
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 CLIPS_DIR = _REPO_ROOT / "clips"
@@ -57,6 +57,9 @@ class EffectsParams(BaseModel):
     cutoff: float = Field(default=1000.0, ge=10.0, le=20000.0)
     resonance: float = Field(default=0.707, ge=0.5, le=20.0)
     cutoff_end: float = Field(default=0.0, ge=0.0, le=20000.0)
+    formant: Literal["off", "a", "e", "i", "o", "u"] = "off"
+    formant_amount: float = Field(default=1.0, ge=0.0, le=1.0)
+    formant_shift: float = Field(default=0.0, ge=-24.0, le=24.0)
 
 
 class RandomParams(BaseModel):
@@ -169,6 +172,75 @@ class ModalParams(BaseModel):
     seed: int | None = None
 
 
+class VocalParams(BaseModel):
+    """Parameters for formant vowel synthesis."""
+
+    freq: float = Field(default=130.0, ge=40.0, le=1200.0)
+    vowels: str = Field(default="a e i o u", min_length=1, max_length=64)
+    voice: Literal["bass", "tenor", "alto", "soprano"] = "tenor"
+    formant_shift: float = Field(default=0.0, ge=-24.0, le=24.0)
+    vibrato_rate: float = Field(default=5.5, ge=0.0, le=12.0)
+    vibrato_depth: float = Field(default=0.3, ge=0.0, le=3.0)
+    jitter: float = Field(default=0.02, ge=0.0, le=1.0)
+    breath: float = Field(default=0.15, ge=0.0, le=1.0)
+    voices: int = Field(default=1, ge=1, le=8)
+    detune: float = Field(default=15.0, ge=0.0, le=60.0)
+    seed: int | None = None
+
+    @field_validator("vowels")
+    @classmethod
+    def _check_vowels(cls, value: str) -> str:
+        """Reject unknown vowels here so bad input is a 422, not a 500."""
+        vocal._parse_vowels(value)
+        return value
+
+
+class ChoirParams(BaseModel):
+    """Parameters for FOF granular choir synthesis."""
+
+    freq: float = Field(default=140.0, ge=40.0, le=1200.0)
+    vowels: str = Field(default="a", min_length=1, max_length=64)
+    voice: Literal["bass", "tenor", "alto", "soprano"] = "alto"
+    formant_shift: float = Field(default=0.0, ge=-24.0, le=24.0)
+    voices: int = Field(default=6, ge=2, le=16)
+    detune: float = Field(default=25.0, ge=0.0, le=80.0)
+    drift: float = Field(default=0.3, ge=0.0, le=1.0)
+    breath: float = Field(default=0.2, ge=0.0, le=1.0)
+    bandwidth: float = Field(default=1.0, ge=0.5, le=2.0)
+    skirt: float = Field(default=0.5, ge=0.0, le=1.0)
+    spread: float = Field(default=0.8, ge=0.0, le=1.0)
+    seed: int | None = None
+
+    @field_validator("vowels")
+    @classmethod
+    def _check_vowels(cls, value: str) -> str:
+        """Reject unknown vowels here so bad input is a 422, not a 500."""
+        vocal._parse_vowels(value)
+        return value
+
+
+class TalkParams(BaseModel):
+    """Parameters for text-driven babble."""
+
+    freq: float = Field(default=110.0, ge=40.0, le=800.0)
+    text: str = Field(default="hello world", min_length=1, max_length=200)
+    rate: float = Field(default=3.5, ge=0.5, le=12.0)
+    consonants: float = Field(default=0.8, ge=0.0, le=1.0)
+    contour: float = Field(default=4.0, ge=-12.0, le=12.0)
+    voice: Literal["bass", "tenor", "alto", "soprano"] = "tenor"
+    formant_shift: float = Field(default=0.0, ge=-24.0, le=24.0)
+    breath: float = Field(default=0.1, ge=0.0, le=1.0)
+    jitter: float = Field(default=0.05, ge=0.0, le=1.0)
+    seed: int | None = None
+
+    @field_validator("text")
+    @classmethod
+    def _check_text(cls, value: str) -> str:
+        """Reject unpronounceable text here so it is a 422, not a 500."""
+        vocal._syllables(value)
+        return value
+
+
 class DatabendParams(BaseModel):
     """Parameters for databend (binary-file sonification)."""
 
@@ -277,6 +349,27 @@ class ModalRender(_RenderBase):
     params: ModalParams = Field(default_factory=ModalParams)
 
 
+class VocalRender(_RenderBase):
+    """Render request for vocal mode."""
+
+    mode: Literal["vocal"]
+    params: VocalParams = Field(default_factory=VocalParams)
+
+
+class ChoirRender(_RenderBase):
+    """Render request for choir mode."""
+
+    mode: Literal["choir"]
+    params: ChoirParams = Field(default_factory=ChoirParams)
+
+
+class TalkRender(_RenderBase):
+    """Render request for talk mode."""
+
+    mode: Literal["talk"]
+    params: TalkParams = Field(default_factory=TalkParams)
+
+
 class DatabendRender(BaseModel):
     """Render request for databend mode (duration acts as a max-length cap)."""
 
@@ -299,6 +392,9 @@ RenderModel = (
     | RiserRender
     | DrumRender
     | ModalRender
+    | VocalRender
+    | ChoirRender
+    | TalkRender
     | DatabendRender
 )
 RenderRequest = Annotated[RenderModel, Field(discriminator="mode")]
@@ -352,6 +448,18 @@ class ModalClip(ModalRender, _NamedMixin):
     """Save request for modal mode."""
 
 
+class VocalClip(VocalRender, _NamedMixin):
+    """Save request for vocal mode."""
+
+
+class ChoirClip(ChoirRender, _NamedMixin):
+    """Save request for choir mode."""
+
+
+class TalkClip(TalkRender, _NamedMixin):
+    """Save request for talk mode."""
+
+
 class DatabendClip(DatabendRender, _NamedMixin):
     """Save request for databend mode."""
 
@@ -368,6 +476,9 @@ ClipSaveRequest = Annotated[
     | RiserClip
     | DrumClip
     | ModalClip
+    | VocalClip
+    | ChoirClip
+    | TalkClip
     | DatabendClip,
     Field(discriminator="mode"),
 ]
@@ -562,6 +673,57 @@ def _synthesize(request: RenderModel) -> tuple[np.ndarray, int]:
                 seed=request.params.seed,
                 stereo=request.stereo,
             )
+        elif isinstance(request, VocalRender):
+            samples = generate.generate_vocal(
+                request.duration,
+                request.sample_rate,
+                freq=request.params.freq,
+                vowels=request.params.vowels,
+                voice=request.params.voice,
+                formant_shift=request.params.formant_shift,
+                vibrato_rate=request.params.vibrato_rate,
+                vibrato_depth=request.params.vibrato_depth,
+                jitter=request.params.jitter,
+                breath=request.params.breath,
+                voices=request.params.voices,
+                detune=request.params.detune,
+                seed=request.params.seed,
+                stereo=request.stereo,
+            )
+        elif isinstance(request, ChoirRender):
+            samples = generate.generate_choir(
+                request.duration,
+                request.sample_rate,
+                freq=request.params.freq,
+                vowels=request.params.vowels,
+                voice=request.params.voice,
+                formant_shift=request.params.formant_shift,
+                voices=request.params.voices,
+                detune=request.params.detune,
+                drift=request.params.drift,
+                breath=request.params.breath,
+                bandwidth=request.params.bandwidth,
+                skirt=request.params.skirt,
+                spread=request.params.spread,
+                seed=request.params.seed,
+                stereo=request.stereo,
+            )
+        elif isinstance(request, TalkRender):
+            samples = generate.generate_talk(
+                request.duration,
+                request.sample_rate,
+                freq=request.params.freq,
+                text=request.params.text,
+                rate=request.params.rate,
+                consonants=request.params.consonants,
+                contour=request.params.contour,
+                voice=request.params.voice,
+                formant_shift=request.params.formant_shift,
+                breath=request.params.breath,
+                jitter=request.params.jitter,
+                seed=request.params.seed,
+                stereo=request.stereo,
+            )
         else:
             samples = generate.generate_pluck(
                 request.duration,
@@ -583,6 +745,9 @@ def _synthesize(request: RenderModel) -> tuple[np.ndarray, int]:
         cutoff=request.effects.cutoff,
         resonance=request.effects.resonance,
         cutoff_end=request.effects.cutoff_end,
+        formant=request.effects.formant,
+        formant_amount=request.effects.formant_amount,
+        formant_shift=request.effects.formant_shift,
     )
     samples = generate.apply_adsr(
         samples,

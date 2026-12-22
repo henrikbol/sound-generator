@@ -57,6 +57,16 @@ GENERATORS = [
         lambda d, sr: generate.generate_modal(d, sr, material="wood", seed=1),
         id="modal-wood",
     ),
+    pytest.param(
+        lambda d, sr: generate.generate_vocal(d, sr, vowels="a", seed=1),
+        id="vocal-held",
+    ),
+    pytest.param(
+        lambda d, sr: generate.generate_vocal(d, sr, vowels="i u", voices=4, seed=1),
+        id="vocal-morph",
+    ),
+    pytest.param(lambda d, sr: generate.generate_choir(d, sr, seed=1), id="choir"),
+    pytest.param(lambda d, sr: generate.generate_talk(d, sr, seed=1), id="talk"),
 ]
 
 STEREO_GENERATORS = [
@@ -95,6 +105,16 @@ STEREO_GENERATORS = [
     pytest.param(
         lambda d, sr: generate.generate_modal(d, sr, seed=1, stereo=True), id="modal"
     ),
+    pytest.param(
+        lambda d, sr: generate.generate_vocal(d, sr, voices=4, seed=1, stereo=True),
+        id="vocal",
+    ),
+    pytest.param(
+        lambda d, sr: generate.generate_choir(d, sr, seed=1, stereo=True), id="choir"
+    ),
+    pytest.param(
+        lambda d, sr: generate.generate_talk(d, sr, seed=1, stereo=True), id="talk"
+    ),
 ]
 
 SEEDED_TEXTURES = [
@@ -126,6 +146,13 @@ SEEDED_TEXTURES = [
     pytest.param(
         lambda s: generate.generate_modal(0.5, SAMPLE_RATE, seed=s), id="modal"
     ),
+    pytest.param(
+        lambda s: generate.generate_vocal(0.5, SAMPLE_RATE, seed=s), id="vocal"
+    ),
+    pytest.param(
+        lambda s: generate.generate_choir(0.5, SAMPLE_RATE, seed=s), id="choir"
+    ),
+    pytest.param(lambda s: generate.generate_talk(0.5, SAMPLE_RATE, seed=s), id="talk"),
 ]
 
 

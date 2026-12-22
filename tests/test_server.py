@@ -44,6 +44,9 @@ def last_frames(wav_data: bytes, count: int) -> np.ndarray:
         "riser",
         "drum",
         "modal",
+        "vocal",
+        "choir",
+        "talk",
     ],
 )
 def test_render_returns_valid_wav(client: TestClient, mode: str) -> None:
@@ -61,7 +64,8 @@ def test_render_returns_valid_wav(client: TestClient, mode: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "mode", ["fm", "swarm", "graincloud", "pluck", "riser", "modal"]
+    "mode",
+    ["fm", "swarm", "graincloud", "pluck", "riser", "modal", "vocal", "choir", "talk"],
 )
 def test_render_stereo_wav(client: TestClient, mode: str) -> None:
     response = client.post(
@@ -137,6 +141,51 @@ def test_default_effects_block_is_identity(client: TestClient) -> None:
     assert plain.content == explicit.content
 
 
+def test_talk_seeded_render_is_deterministic(client: TestClient) -> None:
+    body = {
+        "mode": "talk",
+        "duration": 0.25,
+        "sample_rate": SAMPLE_RATE,
+        "params": {"seed": 7},
+    }
+    first = client.post("/api/render", json=body)
+    second = client.post("/api/render", json=body)
+    reseeded = client.post("/api/render", json={**body, "params": {"seed": 8}})
+    assert first.status_code == 200
+    assert first.content == second.content
+    assert first.content != reseeded.content
+
+
+def test_choir_seeded_render_is_deterministic(client: TestClient) -> None:
+    body = {
+        "mode": "choir",
+        "duration": 0.25,
+        "sample_rate": SAMPLE_RATE,
+        "params": {"seed": 7},
+    }
+    first = client.post("/api/render", json=body)
+    second = client.post("/api/render", json=body)
+    reseeded = client.post("/api/render", json={**body, "params": {"seed": 8}})
+    assert first.status_code == 200
+    assert first.content == second.content
+    assert first.content != reseeded.content
+
+
+def test_vocal_seeded_render_is_deterministic(client: TestClient) -> None:
+    body = {
+        "mode": "vocal",
+        "duration": 0.25,
+        "sample_rate": SAMPLE_RATE,
+        "params": {"seed": 7},
+    }
+    first = client.post("/api/render", json=body)
+    second = client.post("/api/render", json=body)
+    reseeded = client.post("/api/render", json={**body, "params": {"seed": 8}})
+    assert first.status_code == 200
+    assert first.content == second.content
+    assert first.content != reseeded.content
+
+
 def test_modal_seeded_render_is_deterministic(client: TestClient) -> None:
     body = {
         "mode": "modal",
@@ -204,6 +253,38 @@ def test_adsr_release_silences_tail(client: TestClient) -> None:
         pytest.param(
             {"mode": "modal", "duration": 1.0, "params": {"material": "steel"}},
             id="bad-material",
+        ),
+        pytest.param(
+            {"mode": "vocal", "duration": 1.0, "params": {"vowels": "a x"}},
+            id="bad-vowel",
+        ),
+        pytest.param(
+            {"mode": "vocal", "duration": 1.0, "params": {"voice": "baritone"}},
+            id="bad-voice-type",
+        ),
+        pytest.param(
+            {"mode": "vocal", "duration": 1.0, "params": {"voices": 99}},
+            id="too-many-voices",
+        ),
+        pytest.param(
+            {"mode": "fm", "duration": 1.0, "effects": {"formant": "y"}},
+            id="bad-formant-vowel",
+        ),
+        pytest.param(
+            {"mode": "choir", "duration": 1.0, "params": {"vowels": "ah"}},
+            id="bad-choir-vowel",
+        ),
+        pytest.param(
+            {"mode": "choir", "duration": 1.0, "params": {"bandwidth": 5.0}},
+            id="bandwidth-out-of-range",
+        ),
+        pytest.param(
+            {"mode": "talk", "duration": 1.0, "params": {"text": "hmm shh"}},
+            id="unpronounceable-text",
+        ),
+        pytest.param(
+            {"mode": "talk", "duration": 1.0, "params": {"rate": 0.0}},
+            id="rate-out-of-range",
         ),
         pytest.param(
             {"mode": "riser", "duration": 1.0, "params": {"direction": "sideways"}},

@@ -174,3 +174,70 @@ def test_adsr_broadcasts_over_stereo() -> None:
     assert out[500, 0] == pytest.approx(0.5)
     assert out[500, 1] == pytest.approx(0.5)
     assert np.array_equal(out[-1], [0.0, 0.0])
+
+
+def test_formant_off_is_bitexact() -> None:
+    samples = generate.generate_fm(0.5, SAMPLE_RATE)
+    with_params = generate.apply_effects(
+        samples, SAMPLE_RATE, formant_amount=0.9, formant_shift=7.0
+    )
+    assert np.array_equal(with_params, generate.apply_effects(samples, SAMPLE_RATE))
+
+
+def test_formant_imposes_a_vowel_on_noise() -> None:
+    noise = generate.generate_random_audio(1.0, SAMPLE_RATE, seed=1)
+    voiced = generate.apply_effects(noise, SAMPLE_RATE, formant="o")
+    freqs, mag = spectrum(voiced, SAMPLE_RATE)
+    # Tenor "o" is F1 400 Hz, F2 800 Hz — the peak lands on that pair.
+    window = (freqs >= 100) & (freqs <= 1500)
+    assert float(freqs[window][np.argmax(mag[window])]) == pytest.approx(
+        400.0, rel=0.25
+    )
+
+
+def test_formant_vowels_differ() -> None:
+    noise = generate.generate_random_audio(1.0, SAMPLE_RATE, seed=1)
+
+    def high_band(vowel: str) -> float:
+        out = generate.apply_effects(noise, SAMPLE_RATE, formant=vowel)
+        freqs, mag = spectrum(out, SAMPLE_RATE)
+        band = (freqs >= 1500) & (freqs <= 2200)
+        return float(np.sum(mag[band] ** 2))
+
+    assert high_band("i") > 10.0 * high_band("u")
+
+
+def test_formant_amount_zero_is_dry() -> None:
+    samples = generate.generate_fm(0.5, SAMPLE_RATE)
+    dry = generate.apply_effects(samples, SAMPLE_RATE)
+    assert generate.apply_effects(
+        samples, SAMPLE_RATE, formant="a", formant_amount=0.0
+    ) == pytest.approx(dry, abs=1e-6)
+
+
+def test_formant_shift_scales_the_tract() -> None:
+    noise = generate.generate_random_audio(1.0, SAMPLE_RATE, seed=1)
+
+    def peak(shift: float) -> float:
+        out = generate.apply_effects(
+            noise, SAMPLE_RATE, formant="o", formant_shift=shift
+        )
+        freqs, mag = spectrum(out, SAMPLE_RATE)
+        window = (freqs >= 100) & (freqs <= 2500)
+        return float(freqs[window][np.argmax(mag[window])])
+
+    assert peak(12.0) == pytest.approx(2.0 * peak(0.0), rel=0.2)
+
+
+def test_formant_preserves_stereo_shape() -> None:
+    samples = generate.generate_fm(0.5, SAMPLE_RATE, stereo=True)
+    out = generate.apply_effects(samples, SAMPLE_RATE, formant="e")
+    assert out.shape == samples.shape
+    assert out.dtype == np.float32
+    assert float(np.max(np.abs(out))) <= 1.0
+
+
+def test_formant_rejects_unknown_vowel() -> None:
+    samples = generate.generate_fm(0.5, SAMPLE_RATE)
+    with pytest.raises(ValueError, match="formant vowel"):
+        generate.apply_effects(samples, SAMPLE_RATE, formant="y")

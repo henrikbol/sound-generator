@@ -234,7 +234,8 @@ select:disabled { opacity: 0.4; cursor: not-allowed; }
   margin-bottom: 4px;
 }
 
-.param-select { grid-column: 2 / -1; }
+.param-select,
+.param-text { grid-column: 2 / -1; }
 
 .param-check {
   width: 15px;

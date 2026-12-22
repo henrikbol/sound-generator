@@ -9,7 +9,7 @@
 
 // Modes whose params take a seed — fm/bytebeat are deterministic and never get one.
 // databend always sends one; the server threads it into granular only.
-const STOCHASTIC_MODES = ["random", "harmonics", "swarm", "graincloud", "crackle", "pluck", "riser", "drum", "modal", "databend"];
+const STOCHASTIC_MODES = ["random", "harmonics", "swarm", "graincloud", "crackle", "pluck", "riser", "drum", "modal", "vocal", "choir", "talk", "databend"];
 
 function rollSeed() {
   return 1 + Math.floor(Math.random() * 0x7fffffff);
@@ -21,7 +21,8 @@ const state = {
   sampleRate: 44100,
   stereo: false,
   adsr: { attack: 0.0, decay: 0.0, sustain: 1.0, release: 0.0 },
-  effects: { drive: 0.0, fold: 0.0, crush_bits: 16, crush_rate: 0, filter_type: "off", cutoff: 1000, resonance: 0.707, cutoff_end: 0 },
+  effects: { drive: 0.0, fold: 0.0, crush_bits: 16, crush_rate: 0, filter_type: "off", cutoff: 1000, resonance: 0.707, cutoff_end: 0,
+              formant: "off", formant_amount: 1.0, formant_shift: 0 },
   params: {
     random: { color: "white" },
     bytebeat: { a: 8, b: 5, c: 3, d: 128 },
@@ -34,6 +35,12 @@ const state = {
     riser: { freq: 110.0, octaves: 2.0, voices: 3, detune: 18, noise_mix: 0.5, curve: 2.0, direction: "up" },
     drum: { drum_type: "kick", tune: 0, decay: 0.5, tone: 0.5 },
     modal: { freq: 220.0, material: "bell", decay: 0.6, brightness: 0.75, interval: 0 },
+    vocal: { freq: 130.0, vowels: "a e i o u", voice: "tenor", formant_shift: 0, vibrato_rate: 5.5,
+             vibrato_depth: 0.3, jitter: 0.02, breath: 0.15, voices: 1, detune: 15 },
+    choir: { freq: 140.0, vowels: "a", voice: "alto", formant_shift: 0, voices: 6, detune: 25,
+             drift: 0.3, breath: 0.2, bandwidth: 1.0, skirt: 0.5, spread: 0.8 },
+    talk: { freq: 110.0, text: "hello world", rate: 3.5, consonants: 0.8, contour: 4.0,
+            voice: "tenor", formant_shift: 0, breath: 0.1, jitter: 0.05 },
     databend: { bend: "granular", source: "demo", sample_rate: 44100, scale: "pentatonic",
                 bpm: 120, divisions: 4, grain_ms: 20, density: 2.0 },
   },
@@ -225,6 +232,105 @@ const PARAM_DEFS = [
   { mount: "modal", key: "interval", label: "interval s", min: 0, max: 10, step: 0.05,
     hint: "Strike clock — 0 = single hit.",
     get: () => state.params.modal.interval, set: (v) => (state.params.modal.interval = v) },
+
+  // Vocal
+  { mount: "vocal", key: "freq", label: "freq Hz", min: 40, max: 1200, step: 1,
+    hint: "Fundamental — the pitch the voice sings.",
+    get: () => state.params.vocal.freq, set: (v) => (state.params.vocal.freq = v) },
+  { mount: "vocal", key: "vowels", label: "vowels", type: "text",
+    hint: 'Vowel sequence glided through across the clip. "a" holds one; "i u" morphs.',
+    get: () => state.params.vocal.vowels, set: (v) => (state.params.vocal.vowels = v) },
+  { mount: "vocal", key: "voice", label: "voice", type: "select",
+    options: ["bass", "tenor", "alto", "soprano"],
+    hint: "Which formant table — the singer's range and body.",
+    get: () => state.params.vocal.voice, set: (v) => (state.params.vocal.voice = v) },
+  { mount: "vocal", key: "formant_shift", label: "tract semi", min: -24, max: 24, step: 0.5,
+    hint: "Vocal-tract size. 0 human, + shrinks to chipmunk, - grows into a giant.",
+    get: () => state.params.vocal.formant_shift, set: (v) => (state.params.vocal.formant_shift = v) },
+  { mount: "vocal", key: "vibrato_rate", label: "vib rate Hz", min: 0, max: 12, step: 0.1,
+    hint: "Vibrato speed. Around 5-6 Hz is operatic.",
+    get: () => state.params.vocal.vibrato_rate, set: (v) => (state.params.vocal.vibrato_rate = v) },
+  { mount: "vocal", key: "vibrato_depth", label: "vib depth semi", min: 0, max: 3, step: 0.05,
+    hint: "Vibrato width in semitones. 0 = dead straight tone.",
+    get: () => state.params.vocal.vibrato_depth, set: (v) => (state.params.vocal.vibrato_depth = v) },
+  { mount: "vocal", key: "jitter", label: "jitter", min: 0, max: 1, step: 0.01,
+    hint: "Cycle-to-cycle pitch and level irregularity — what stops it sounding synthetic.",
+    get: () => state.params.vocal.jitter, set: (v) => (state.params.vocal.jitter = v) },
+  { mount: "vocal", key: "breath", label: "breath", min: 0, max: 1, step: 0.01,
+    hint: "Voiced-to-hiss balance. 0 = full voice, 1 = whisper.",
+    get: () => state.params.vocal.breath, set: (v) => (state.params.vocal.breath = v) },
+  { mount: "vocal", key: "voices", label: "voices", min: 1, max: 8, step: 1,
+    hint: "Unison stack — more voices, thicker chorus.",
+    get: () => state.params.vocal.voices, set: (v) => (state.params.vocal.voices = v) },
+  { mount: "vocal", key: "detune", label: "detune cents", min: 0, max: 60, step: 1,
+    hint: "Spread across the unison stack. Only bites above 1 voice.",
+    get: () => state.params.vocal.detune, set: (v) => (state.params.vocal.detune = v) },
+
+  // Choir
+  { mount: "choir", key: "freq", label: "freq Hz", min: 40, max: 1200, step: 1,
+    hint: "Fundamental the whole stack sings around.",
+    get: () => state.params.choir.freq, set: (v) => (state.params.choir.freq = v) },
+  { mount: "choir", key: "vowels", label: "vowels", type: "text",
+    hint: 'Vowel sequence glided through across the clip. "a" holds one; "o u" morphs.',
+    get: () => state.params.choir.vowels, set: (v) => (state.params.choir.vowels = v) },
+  { mount: "choir", key: "voice", label: "voice", type: "select",
+    options: ["bass", "tenor", "alto", "soprano"],
+    hint: "Which formant table — the section's range and body.",
+    get: () => state.params.choir.voice, set: (v) => (state.params.choir.voice = v) },
+  { mount: "choir", key: "formant_shift", label: "tract semi", min: -24, max: 24, step: 0.5,
+    hint: "Vocal-tract size. 0 human, + shrinks, - grows.",
+    get: () => state.params.choir.formant_shift, set: (v) => (state.params.choir.formant_shift = v) },
+  { mount: "choir", key: "voices", label: "singers", min: 2, max: 16, step: 1,
+    hint: "Stack size. Costs nothing extra to render — go big.",
+    get: () => state.params.choir.voices, set: (v) => (state.params.choir.voices = v) },
+  { mount: "choir", key: "detune", label: "detune cents", min: 0, max: 80, step: 1,
+    hint: "Static spread across the stack.",
+    get: () => state.params.choir.detune, set: (v) => (state.params.choir.detune = v) },
+  { mount: "choir", key: "drift", label: "drift", min: 0, max: 1, step: 0.01,
+    hint: "Slow per-singer pitch wander — what makes a stack sound like people.",
+    get: () => state.params.choir.drift, set: (v) => (state.params.choir.drift = v) },
+  { mount: "choir", key: "breath", label: "breath", min: 0, max: 1, step: 0.01,
+    hint: "Pulse-to-hiss balance. High turns the choir into wind through a vowel.",
+    get: () => state.params.choir.breath, set: (v) => (state.params.choir.breath = v) },
+  { mount: "choir", key: "bandwidth", label: "bandwidth", min: 0.5, max: 2, step: 0.01,
+    hint: "Formant width. Below 1 each formant rings longer and purer.",
+    get: () => state.params.choir.bandwidth, set: (v) => (state.params.choir.bandwidth = v) },
+  { mount: "choir", key: "skirt", label: "skirt", min: 0, max: 1, step: 0.01,
+    hint: "Grain attack. 0 clean and hollow, 1 short and buzzy.",
+    get: () => state.params.choir.skirt, set: (v) => (state.params.choir.skirt = v) },
+  { mount: "choir", key: "spread", label: "spread", min: 0, max: 1, step: 0.01,
+    hint: "How wide the stack is panned. Stereo only.",
+    get: () => state.params.choir.spread, set: (v) => (state.params.choir.spread = v) },
+
+  // Talk
+  { mount: "talk", key: "text", label: "text", type: "text",
+    hint: "Type words. Not intelligible — the rhythm and vowel colours track what you typed.",
+    get: () => state.params.talk.text, set: (v) => (state.params.talk.text = v) },
+  { mount: "talk", key: "freq", label: "freq Hz", min: 40, max: 800, step: 1,
+    hint: "Fundamental — the pitch of the babble.",
+    get: () => state.params.talk.freq, set: (v) => (state.params.talk.freq = v) },
+  { mount: "talk", key: "rate", label: "syll / s", min: 0.5, max: 12, step: 0.1,
+    hint: "Syllables per second. Around 3-5 is conversational.",
+    get: () => state.params.talk.rate, set: (v) => (state.params.talk.rate = v) },
+  { mount: "talk", key: "consonants", label: "consonants", min: 0, max: 1, step: 0.01,
+    hint: "How much room consonants take. 0 leaves a bare vowel chant.",
+    get: () => state.params.talk.consonants, set: (v) => (state.params.talk.consonants = v) },
+  { mount: "talk", key: "contour", label: "contour semi", min: -12, max: 12, step: 0.5,
+    hint: "Pitch fall per phrase. Positive states, negative asks a question.",
+    get: () => state.params.talk.contour, set: (v) => (state.params.talk.contour = v) },
+  { mount: "talk", key: "voice", label: "voice", type: "select",
+    options: ["bass", "tenor", "alto", "soprano"],
+    hint: "Which formant table — the speaker's range and body.",
+    get: () => state.params.talk.voice, set: (v) => (state.params.talk.voice = v) },
+  { mount: "talk", key: "formant_shift", label: "tract semi", min: -24, max: 24, step: 0.5,
+    hint: "Vocal-tract size. 0 human, + shrinks, - grows.",
+    get: () => state.params.talk.formant_shift, set: (v) => (state.params.talk.formant_shift = v) },
+  { mount: "talk", key: "breath", label: "breath", min: 0, max: 1, step: 0.01,
+    hint: "Hiss mixed under the voiced segments.",
+    get: () => state.params.talk.breath, set: (v) => (state.params.talk.breath = v) },
+  { mount: "talk", key: "jitter", label: "jitter", min: 0, max: 1, step: 0.01,
+    hint: "Cycle-to-cycle pitch and level irregularity.",
+    get: () => state.params.talk.jitter, set: (v) => (state.params.talk.jitter = v) },
   // Databend — audify
   { mount: "databend-audify", key: "sample_rate", label: "rate Hz", min: 8000, max: 96000, step: 1000,
     hint: "Playback rate for the raw bytes — lower: slower + darker, higher: faster + brighter. Sets the clip's sample rate.",
@@ -293,6 +399,16 @@ const PARAM_DEFS = [
   { mount: "effects", key: "cutoff_end", label: "sweep to Hz", min: 0, max: 16000, step: 10,
     hint: "0 = static; otherwise the cutoff glides here over the clip.",
     get: () => state.effects.cutoff_end, set: (v) => (state.effects.cutoff_end = v) },
+  { mount: "effects", key: "formant", label: "formant", type: "select",
+    options: ["off", "a", "e", "i", "o", "u"],
+    hint: "Impose a sung vowel on any mode — makes the swarm or the cloud speak.",
+    get: () => state.effects.formant, set: (v) => (state.effects.formant = v) },
+  { mount: "effects", key: "formant_amount", label: "formant mix", min: 0, max: 1, step: 0.01,
+    hint: "Dry/wet balance for the vowel filter.",
+    get: () => state.effects.formant_amount, set: (v) => (state.effects.formant_amount = v) },
+  { mount: "effects", key: "formant_shift", label: "formant semi", min: -24, max: 24, step: 0.5,
+    hint: "Vocal-tract size for the vowel filter. + shrinks, - grows.",
+    get: () => state.effects.formant_shift, set: (v) => (state.effects.formant_shift = v) },
 ];
 
 /* ----------------------------- Helpers -------------------------------- */
@@ -409,6 +525,17 @@ function suggestName() {
     case "modal":
       name = `modal-${p.modal.material}-${fmtNum(p.modal.freq)}`;
       break;
+    case "vocal":
+      name = `vocal-${p.vocal.voice}-${p.vocal.vowels.replace(/[\s,\-]+/g, "")}-${fmtNum(p.vocal.freq)}`;
+      break;
+    case "choir":
+      name = `choir-${p.choir.voice}-${p.choir.vowels.replace(/[\s,\-]+/g, "")}-v${p.choir.voices}`;
+      break;
+    case "talk": {
+      const words = p.talk.text.toLowerCase().replace(/[^a-z ]+/g, "").trim().split(/\s+/);
+      name = `talk-${words.slice(0, 3).join("-") || "babble"}`;
+      break;
+    }
     case "databend": {
       const d = p.databend;
       const src = bendSource.isDemo
@@ -522,6 +649,24 @@ function buildSelect(def) {
   return row;
 }
 
+function buildText(def) {
+  const { row, label } = paramRow(def);
+
+  const input = document.createElement("input");
+  input.type = "text";
+  input.className = "param-text";
+  input.value = def.get();
+  input.setAttribute("aria-label", def.label);
+  input.addEventListener("change", () => {
+    def.set(input.value);
+    onParamChange();
+  });
+  controlSyncs.push(() => (input.value = def.get()));
+
+  row.append(label, input);
+  return row;
+}
+
 function buildCheckbox(def) {
   const { row, label } = paramRow(def);
 
@@ -542,6 +687,7 @@ function buildCheckbox(def) {
 
 function buildControl(def) {
   if (def.type === "select") return buildSelect(def);
+  if (def.type === "text") return buildText(def);
   if (def.type === "checkbox") return buildCheckbox(def);
   return buildSlider(def);
 }
@@ -559,6 +705,22 @@ function buildControls() {
 // Frequency-like params draw log-uniform so low octaves are as likely as high.
 const LOG_RANDOM_KEYS = new Set(["carrier", "freq", "pitch", "tone"]);
 
+// Vowels the effects-panel formant filter can impose.
+const VOWELS_LIST = ["a", "e", "i", "o", "u"];
+
+// Vowel sequences worth landing on: held vowels, two-vowel morphs, full sweeps.
+const VOWEL_SEQUENCES = ["a", "e", "i", "o", "u", "i u", "a o", "e a", "u i",
+                         "a e i", "o u a", "i a u", "a e i o u", "u o a e i"];
+
+// Words that babble well: vowel-rich, and a spread of consonant types.
+const BABBLE_WORDS = ["hello", "murmur", "shadow", "kettle", "banana", "orbit",
+                      "willow", "signal", "tundra", "velvet", "gossamer", "lantern",
+                      "monsoon", "cinder", "quiver", "aurora"];
+
+function pickOne(values) {
+  return values[Math.floor(Math.random() * values.length)];
+}
+
 // Full-range uniforms are almost always harsh for these — use tamed draws.
 const RANDOM_OVERRIDES = {
   "pluck.interval": () => randomBetween(0.05, 2, 0.05),
@@ -569,6 +731,14 @@ const RANDOM_OVERRIDES = {
   // log-random key meant for crackle's tone-in-Hz.
   "drum.tone": () => randomBetween(0, 1, 0.01),
   "modal.interval": () => randomBetween(0, 2, 0.05),
+  "vocal.vowels": () => pickOne(VOWEL_SEQUENCES),
+  // The full +/-24 range is almost always a novelty — stay near human.
+  "vocal.formant_shift": () => randomBetween(-7, 7, 0.5),
+  "choir.vowels": () => pickOne(VOWEL_SEQUENCES),
+  "choir.formant_shift": () => randomBetween(-7, 7, 0.5),
+  "talk.text": () => Array.from({ length: 2 + Math.floor(Math.random() * 3) },
+                                () => pickOne(BABBLE_WORDS)).join(" "),
+  "talk.formant_shift": () => randomBetween(-7, 7, 0.5),
   "effects.drive": () => (Math.random() < 0.35 ? 0 : randomBetween(0, 0.7, 0.01)),
   "effects.fold": () => (Math.random() < 0.5 ? 0 : randomBetween(0, 2, 0.05)),
   "effects.crush_bits": () => (Math.random() < 0.6 ? 16 : randomBetween(4, 12, 1)),
@@ -578,6 +748,8 @@ const RANDOM_OVERRIDES = {
   "effects.cutoff": () => logRandomBetween(200, 8000, 10),
   "effects.resonance": () => randomBetween(0.7, 6, 0.1),
   "effects.cutoff_end": () => (Math.random() < 0.5 ? 0 : logRandomBetween(200, 8000, 10)),
+  "effects.formant": () => (Math.random() < 0.6 ? "off" : pickOne(VOWELS_LIST)),
+  "effects.formant_shift": () => randomBetween(-7, 7, 0.5),
 };
 
 function randomBetween(min, max, step) {
@@ -615,6 +787,10 @@ function randomizePatch() {
       def.set(values[Math.floor(Math.random() * values.length)]);
     } else if (def.type === "checkbox") {
       def.set(Math.random() < 0.5);
+    } else if (def.type === "text") {
+      // Text defs have no min/max to draw from — they randomize only via
+      // RANDOM_OVERRIDES, and are left untouched without one.
+      continue;
     } else if (LOG_RANDOM_KEYS.has(def.key)) {
       def.set(logRandomBetween(Math.max(def.min, 1), def.max, def.step));
     } else {

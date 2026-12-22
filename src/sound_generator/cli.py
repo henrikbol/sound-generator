@@ -9,6 +9,8 @@ from sound_generator.dsp import (
     MODAL_MATERIALS,
     NOISE_COLORS,
     RISER_DIRECTIONS,
+    VOICE_TYPES,
+    VOWELS,
     WAVEFORMS,
 )
 from sound_generator.effects import apply_adsr, apply_effects
@@ -26,6 +28,7 @@ from sound_generator.tones import (
     generate_harmonics,
     generate_random_audio,
 )
+from sound_generator.vocal import generate_choir, generate_talk, generate_vocal
 from sound_generator.wav import write_wav
 
 
@@ -59,6 +62,9 @@ def main() -> None:
     mode.add_argument("--riser", action="store_true", help="Use riser/transition FX")
     mode.add_argument("--drum", action="store_true", help="Use drum one-shot")
     mode.add_argument("--modal", action="store_true", help="Use modal struck resonator")
+    mode.add_argument("--vocal", action="store_true", help="Use formant vowel synth")
+    mode.add_argument("--choir", action="store_true", help="Use FOF granular choir")
+    mode.add_argument("--talk", action="store_true", help="Use text-driven babble")
 
     parser.add_argument("--stereo", action="store_true", help="Render stereo output")
 
@@ -401,6 +407,216 @@ def main() -> None:
         help="Seconds between strikes; 0 = single strike (default: 0)",
     )
 
+    # Vocal parameters
+    parser.add_argument(
+        "--vo-freq",
+        type=float,
+        default=130.0,
+        metavar="HZ",
+        help="Vocal fundamental frequency in Hz (default: 130)",
+    )
+    parser.add_argument(
+        "--vo-vowels",
+        default="a e i o u",
+        metavar="SEQ",
+        help='Vowel sequence glided through, e.g. "i u" (default: "a e i o u")',
+    )
+    parser.add_argument(
+        "--vo-voice",
+        choices=VOICE_TYPES,
+        default="tenor",
+        help="Vocal formant table (default: tenor)",
+    )
+    parser.add_argument(
+        "--vo-formant-shift",
+        type=float,
+        default=0.0,
+        metavar="SEMI",
+        help="Vocal tract scaling in semitones; + shrinks, - grows (default: 0)",
+    )
+    parser.add_argument(
+        "--vo-vibrato-rate",
+        type=float,
+        default=5.5,
+        metavar="HZ",
+        help="Vocal vibrato rate in Hz (default: 5.5)",
+    )
+    parser.add_argument(
+        "--vo-vibrato-depth",
+        type=float,
+        default=0.3,
+        metavar="SEMI",
+        help="Vocal vibrato depth in semitones (default: 0.3)",
+    )
+    parser.add_argument(
+        "--vo-jitter",
+        type=float,
+        default=0.02,
+        metavar="J",
+        help="Vocal per-period pitch and level irregularity 0-1 (default: 0.02)",
+    )
+    parser.add_argument(
+        "--vo-breath",
+        type=float,
+        default=0.15,
+        metavar="B",
+        help="Vocal voiced-to-hiss balance 0-1; 1 = whisper (default: 0.15)",
+    )
+    parser.add_argument(
+        "--vo-voices",
+        type=int,
+        default=1,
+        metavar="N",
+        help="Vocal unison voice count (default: 1)",
+    )
+    parser.add_argument(
+        "--vo-detune",
+        type=float,
+        default=15.0,
+        metavar="CENTS",
+        help="Vocal unison detune spread in cents (default: 15)",
+    )
+
+    # Choir parameters
+    parser.add_argument(
+        "--ch-freq",
+        type=float,
+        default=140.0,
+        metavar="HZ",
+        help="Choir fundamental frequency in Hz (default: 140)",
+    )
+    parser.add_argument(
+        "--ch-vowels",
+        default="a",
+        metavar="SEQ",
+        help='Choir vowel sequence glided through, e.g. "o u" (default: "a")',
+    )
+    parser.add_argument(
+        "--ch-voice",
+        choices=VOICE_TYPES,
+        default="alto",
+        help="Choir formant table (default: alto)",
+    )
+    parser.add_argument(
+        "--ch-formant-shift",
+        type=float,
+        default=0.0,
+        metavar="SEMI",
+        help="Choir vocal tract scaling in semitones (default: 0)",
+    )
+    parser.add_argument(
+        "--ch-voices",
+        type=int,
+        default=6,
+        metavar="N",
+        help="Choir singer count (default: 6)",
+    )
+    parser.add_argument(
+        "--ch-detune",
+        type=float,
+        default=25.0,
+        metavar="CENTS",
+        help="Choir detune spread across the stack in cents (default: 25)",
+    )
+    parser.add_argument(
+        "--ch-drift",
+        type=float,
+        default=0.3,
+        metavar="D",
+        help="Choir slow per-voice pitch wander 0-1 (default: 0.3)",
+    )
+    parser.add_argument(
+        "--ch-breath",
+        type=float,
+        default=0.2,
+        metavar="B",
+        help="Choir pulse-to-hiss balance 0-1 (default: 0.2)",
+    )
+    parser.add_argument(
+        "--ch-bandwidth",
+        type=float,
+        default=1.0,
+        metavar="W",
+        help="Choir formant bandwidth scaling; below 1 rings tighter (default: 1)",
+    )
+    parser.add_argument(
+        "--ch-skirt",
+        type=float,
+        default=0.5,
+        metavar="K",
+        help="Choir grain attack 0-1; 0 clean and hollow, 1 buzzy (default: 0.5)",
+    )
+    parser.add_argument(
+        "--ch-spread",
+        type=float,
+        default=0.8,
+        metavar="S",
+        help="Choir stereo width of the stack 0-1 (default: 0.8)",
+    )
+
+    # Talk parameters
+    parser.add_argument(
+        "--tk-freq",
+        type=float,
+        default=110.0,
+        metavar="HZ",
+        help="Talk fundamental frequency in Hz (default: 110)",
+    )
+    parser.add_argument(
+        "--tk-text",
+        default="hello world",
+        metavar="TEXT",
+        help='Words to babble (default: "hello world")',
+    )
+    parser.add_argument(
+        "--tk-rate",
+        type=float,
+        default=3.5,
+        metavar="N",
+        help="Talk syllables per second (default: 3.5)",
+    )
+    parser.add_argument(
+        "--tk-consonants",
+        type=float,
+        default=0.8,
+        metavar="C",
+        help="Talk consonant strength 0-1; 0 = bare vowels (default: 0.8)",
+    )
+    parser.add_argument(
+        "--tk-contour",
+        type=float,
+        default=4.0,
+        metavar="SEMI",
+        help="Talk pitch fall per phrase in semitones; negative rises (default: 4)",
+    )
+    parser.add_argument(
+        "--tk-voice",
+        choices=VOICE_TYPES,
+        default="tenor",
+        help="Talk formant table (default: tenor)",
+    )
+    parser.add_argument(
+        "--tk-formant-shift",
+        type=float,
+        default=0.0,
+        metavar="SEMI",
+        help="Talk vocal tract scaling in semitones (default: 0)",
+    )
+    parser.add_argument(
+        "--tk-breath",
+        type=float,
+        default=0.1,
+        metavar="B",
+        help="Talk hiss under the voiced segments 0-1 (default: 0.1)",
+    )
+    parser.add_argument(
+        "--tk-jitter",
+        type=float,
+        default=0.05,
+        metavar="J",
+        help="Talk per-period pitch and level irregularity 0-1 (default: 0.05)",
+    )
+
     # Effects chain (applies to any mode; defaults are a no-op)
     parser.add_argument(
         "--drive",
@@ -456,6 +672,26 @@ def main() -> None:
         default=0.0,
         metavar="HZ",
         help="Filter sweep target in Hz; 0 = static (default: 0)",
+    )
+    parser.add_argument(
+        "--formant",
+        choices=("off", *VOWELS),
+        default="off",
+        help="Impose a sung vowel on any mode; off = bypass (default: off)",
+    )
+    parser.add_argument(
+        "--formant-amount",
+        type=float,
+        default=1.0,
+        metavar="M",
+        help="Formant dry/wet mix 0-1 (default: 1)",
+    )
+    parser.add_argument(
+        "--formant-shift",
+        type=float,
+        default=0.0,
+        metavar="SEMI",
+        help="Formant vocal-tract scaling in semitones (default: 0)",
     )
 
     # ADSR envelope (applies to any mode; defaults are a no-op)
@@ -654,6 +890,75 @@ def main() -> None:
             seed=args.seed,
             stereo=args.stereo,
         )
+    elif args.vocal:
+        print(
+            f"Generating {args.duration}s vocal {args.vo_voice} "
+            f'"{args.vo_vowels}" (freq={args.vo_freq} Hz '
+            f"shift={args.vo_formant_shift} breath={args.vo_breath} "
+            f"voices={args.vo_voices}) at {args.sample_rate} Hz..."
+        )
+        samples = generate_vocal(
+            args.duration,
+            args.sample_rate,
+            freq=args.vo_freq,
+            vowels=args.vo_vowels,
+            voice=args.vo_voice,
+            formant_shift=args.vo_formant_shift,
+            vibrato_rate=args.vo_vibrato_rate,
+            vibrato_depth=args.vo_vibrato_depth,
+            jitter=args.vo_jitter,
+            breath=args.vo_breath,
+            voices=args.vo_voices,
+            detune=args.vo_detune,
+            seed=args.seed,
+            stereo=args.stereo,
+        )
+    elif args.choir:
+        print(
+            f"Generating {args.duration}s choir {args.ch_voice} "
+            f'"{args.ch_vowels}" (freq={args.ch_freq} Hz '
+            f"voices={args.ch_voices} drift={args.ch_drift} "
+            f"skirt={args.ch_skirt}) at {args.sample_rate} Hz..."
+        )
+        samples = generate_choir(
+            args.duration,
+            args.sample_rate,
+            freq=args.ch_freq,
+            vowels=args.ch_vowels,
+            voice=args.ch_voice,
+            formant_shift=args.ch_formant_shift,
+            voices=args.ch_voices,
+            detune=args.ch_detune,
+            drift=args.ch_drift,
+            breath=args.ch_breath,
+            bandwidth=args.ch_bandwidth,
+            skirt=args.ch_skirt,
+            spread=args.ch_spread,
+            seed=args.seed,
+            stereo=args.stereo,
+        )
+    elif args.talk:
+        print(
+            f"Generating {args.duration}s talk {args.tk_voice} "
+            f'"{args.tk_text}" (freq={args.tk_freq} Hz '
+            f"rate={args.tk_rate}/s consonants={args.tk_consonants} "
+            f"contour={args.tk_contour}) at {args.sample_rate} Hz..."
+        )
+        samples = generate_talk(
+            args.duration,
+            args.sample_rate,
+            freq=args.tk_freq,
+            text=args.tk_text,
+            rate=args.tk_rate,
+            consonants=args.tk_consonants,
+            contour=args.tk_contour,
+            voice=args.tk_voice,
+            formant_shift=args.tk_formant_shift,
+            breath=args.tk_breath,
+            jitter=args.tk_jitter,
+            seed=args.seed,
+            stereo=args.stereo,
+        )
     else:
         print(
             f"Generating {args.duration}s of {args.noise_color} noise at {args.sample_rate} Hz..."
@@ -677,6 +982,9 @@ def main() -> None:
         cutoff=args.cutoff,
         resonance=args.resonance,
         cutoff_end=args.cutoff_end,
+        formant=args.formant,
+        formant_amount=args.formant_amount,
+        formant_shift=args.formant_shift,
     )
     samples = apply_adsr(
         samples,
