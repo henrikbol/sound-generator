@@ -5,7 +5,6 @@ import secrets
 import subprocess
 import wave
 from collections import OrderedDict
-from io import BytesIO
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -14,13 +13,15 @@ import uvicorn
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 import sound_generator as generate
-from sound_generator import databend
+from sound_generator import databend, vocal
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 CLIPS_DIR = _REPO_ROOT / "clips"
+# Long enough for 32 bars at 60 BPM.
+MAX_DURATION = 128.0
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 # Databend upload state — module globals read at call time so tests can monkeypatch.
@@ -57,6 +58,9 @@ class EffectsParams(BaseModel):
     cutoff: float = Field(default=1000.0, ge=10.0, le=20000.0)
     resonance: float = Field(default=0.707, ge=0.5, le=20.0)
     cutoff_end: float = Field(default=0.0, ge=0.0, le=20000.0)
+    formant: Literal["off", "a", "e", "i", "o", "u"] = "off"
+    formant_amount: float = Field(default=1.0, ge=0.0, le=1.0)
+    formant_shift: float = Field(default=0.0, ge=-24.0, le=24.0)
 
 
 class RandomParams(BaseModel):
@@ -162,10 +166,192 @@ class ModalParams(BaseModel):
     """Parameters for modal struck-resonator synthesis."""
 
     freq: float = Field(default=220.0, ge=20.0, le=4000.0)
-    material: Literal["bar", "bell", "bowl", "wood"] = "bell"
+    material: Literal["bar", "bell", "bowl", "glass", "wood"] = "bell"
     decay: float = Field(default=0.6, ge=0.0, le=1.0)
     brightness: float = Field(default=0.75, ge=0.0, le=1.0)
     interval: float = Field(default=0.0, ge=0.0, le=10.0)
+    bow: float = Field(default=0.0, ge=0.0, le=1.0)
+    seed: int | None = None
+
+
+class VocalParams(BaseModel):
+    """Parameters for formant vowel synthesis."""
+
+    freq: float = Field(default=130.0, ge=40.0, le=1200.0)
+    vowels: str = Field(default="a e i o u", min_length=1, max_length=64)
+    voice: Literal["bass", "tenor", "alto", "soprano"] = "tenor"
+    formant_shift: float = Field(default=0.0, ge=-24.0, le=24.0)
+    vibrato_rate: float = Field(default=5.5, ge=0.0, le=12.0)
+    vibrato_depth: float = Field(default=0.3, ge=0.0, le=3.0)
+    jitter: float = Field(default=0.02, ge=0.0, le=1.0)
+    breath: float = Field(default=0.15, ge=0.0, le=1.0)
+    voices: int = Field(default=1, ge=1, le=8)
+    detune: float = Field(default=15.0, ge=0.0, le=60.0)
+    seed: int | None = None
+
+    @field_validator("vowels")
+    @classmethod
+    def _check_vowels(cls, value: str) -> str:
+        """Reject unknown vowels here so bad input is a 422, not a 500."""
+        vocal._parse_vowels(value)
+        return value
+
+
+class ChoirParams(BaseModel):
+    """Parameters for FOF granular choir synthesis."""
+
+    freq: float = Field(default=140.0, ge=40.0, le=1200.0)
+    vowels: str = Field(default="a", min_length=1, max_length=64)
+    voice: Literal["bass", "tenor", "alto", "soprano"] = "alto"
+    formant_shift: float = Field(default=0.0, ge=-24.0, le=24.0)
+    voices: int = Field(default=6, ge=2, le=16)
+    detune: float = Field(default=25.0, ge=0.0, le=80.0)
+    drift: float = Field(default=0.3, ge=0.0, le=1.0)
+    breath: float = Field(default=0.2, ge=0.0, le=1.0)
+    bandwidth: float = Field(default=1.0, ge=0.5, le=2.0)
+    skirt: float = Field(default=0.5, ge=0.0, le=1.0)
+    spread: float = Field(default=0.8, ge=0.0, le=1.0)
+    seed: int | None = None
+
+    @field_validator("vowels")
+    @classmethod
+    def _check_vowels(cls, value: str) -> str:
+        """Reject unknown vowels here so bad input is a 422, not a 500."""
+        vocal._parse_vowels(value)
+        return value
+
+
+class TalkParams(BaseModel):
+    """Parameters for text-driven babble."""
+
+    freq: float = Field(default=110.0, ge=40.0, le=800.0)
+    text: str = Field(default="hello world", min_length=1, max_length=200)
+    rate: float = Field(default=3.5, ge=0.5, le=12.0)
+    consonants: float = Field(default=0.8, ge=0.0, le=1.0)
+    contour: float = Field(default=4.0, ge=-12.0, le=12.0)
+    voice: Literal["bass", "tenor", "alto", "soprano"] = "tenor"
+    formant_shift: float = Field(default=0.0, ge=-24.0, le=24.0)
+    breath: float = Field(default=0.1, ge=0.0, le=1.0)
+    jitter: float = Field(default=0.05, ge=0.0, le=1.0)
+    seed: int | None = None
+
+    @field_validator("text")
+    @classmethod
+    def _check_text(cls, value: str) -> str:
+        """Reject unpronounceable text here so it is a 422, not a 500."""
+        vocal._syllables(value)
+        return value
+
+
+class DroneParams(BaseModel):
+    """Parameters for drone synthesis."""
+
+    freq: float = Field(default=55.0, ge=20.0, le=1000.0)
+    voicing: Literal[
+        "root", "fifth", "minor", "sus2", "sus4", "min7", "min9", "min11", "maj7"
+    ] = "fifth"
+    width: float = Field(default=20.0, ge=0.0, le=100.0)
+    brightness: float = Field(default=0.3, ge=0.0, le=1.0)
+    motion: float = Field(default=0.5, ge=0.0, le=1.0)
+    sub: float = Field(default=0.3, ge=0.0, le=1.0)
+    air: float = Field(default=0.1, ge=0.0, le=1.0)
+    seed: int | None = None
+
+
+class FreezeParams(BaseModel):
+    """Parameters for spectral freeze of a saved clip."""
+
+    source: str = Field(default="", max_length=200)
+    position: float = Field(default=0.3, ge=0.0, le=1.0)
+    window: float = Field(default=0.5, ge=0.05, le=4.0)
+    transpose: float = Field(default=0.0, ge=-24.0, le=24.0)
+    smear: float = Field(default=10.0, ge=0.0, le=200.0)
+    motion: float = Field(default=0.3, ge=0.0, le=1.0)
+    seed: int | None = None
+
+
+class DubParams(BaseModel):
+    """Parameters for dub-chord synthesis."""
+
+    freq: float = Field(default=110.0, ge=20.0, le=1000.0)
+    voicing: Literal[
+        "root", "fifth", "minor", "sus2", "sus4", "min7", "min9", "min11", "maj7"
+    ] = "min9"
+    rhythm: Literal["single", "offbeat", "dub", "push", "sparse"] = "offbeat"
+    bpm: float = Field(default=122.0, ge=30.0, le=300.0)
+    cutoff: float = Field(default=500.0, ge=50.0, le=8000.0)
+    env: float = Field(default=2.0, ge=0.0, le=5.0)
+    resonance: float = Field(default=1.5, ge=0.5, le=12.0)
+    decay: float = Field(default=0.25, ge=0.03, le=2.0)
+    detune: float = Field(default=12.0, ge=0.0, le=60.0)
+    hiss: float = Field(default=0.1, ge=0.0, le=1.0)
+    variation: float = Field(default=0.4, ge=0.0, le=1.0)
+    seed: int | None = None
+
+
+class AcidParams(BaseModel):
+    """Parameters for acid-bassline synthesis."""
+
+    freq: float = Field(default=55.0, ge=20.0, le=440.0)
+    bpm: float = Field(default=122.0, ge=30.0, le=300.0)
+    density: float = Field(default=0.7, ge=0.0, le=1.0)
+    slide: float = Field(default=0.25, ge=0.0, le=1.0)
+    accent: float = Field(default=0.3, ge=0.0, le=1.0)
+    cutoff: float = Field(default=300.0, ge=50.0, le=5000.0)
+    resonance: float = Field(default=8.0, ge=0.5, le=14.0)
+    env: float = Field(default=2.5, ge=0.0, le=5.0)
+    decay: float = Field(default=0.2, ge=0.02, le=2.0)
+    motion: float = Field(default=0.3, ge=0.0, le=1.0)
+    square: float = Field(default=0.0, ge=0.0, le=1.0)
+    seed: int | None = None
+
+
+class RumbleParams(BaseModel):
+    """Parameters for rumble-kick synthesis."""
+
+    bpm: float = Field(default=122.0, ge=30.0, le=300.0)
+    tune: float = Field(default=0.0, ge=-12.0, le=12.0)
+    kick: float = Field(default=1.0, ge=0.0, le=1.0)
+    rumble: float = Field(default=0.6, ge=0.0, le=1.0)
+    decay: float = Field(default=0.4, ge=0.0, le=1.0)
+    tone: float = Field(default=110.0, ge=40.0, le=400.0)
+    drive: float = Field(default=0.4, ge=0.0, le=1.0)
+    groove: float = Field(default=0.4, ge=0.0, le=1.0)
+    seed: int | None = None
+
+
+class EuclidParams(BaseModel):
+    """Parameters for euclidean percussion."""
+
+    kit: Literal["drums", "wood", "metal", "glass"] = "wood"
+    bpm: float = Field(default=122.0, ge=30.0, le=300.0)
+    density: float = Field(default=0.5, ge=0.0, le=1.0)
+    swing: float = Field(default=0.2, ge=0.0, le=1.0)
+    evolve: float = Field(default=0.3, ge=0.0, le=1.0)
+    humanize: float = Field(default=0.4, ge=0.0, le=1.0)
+    tune: float = Field(default=0.0, ge=-24.0, le=24.0)
+    decay: float = Field(default=0.3, ge=0.0, le=1.0)
+    seed: int | None = None
+
+
+class RoomParams(BaseModel):
+    """Parameters for tape and room beds."""
+
+    hiss: float = Field(default=0.4, ge=0.0, le=1.0)
+    hum: float = Field(default=0.3, ge=0.0, le=1.0)
+    hum_freq: float = Field(default=50.0, ge=30.0, le=120.0)
+    rumble: float = Field(default=0.4, ge=0.0, le=1.0)
+    wow: float = Field(default=0.3, ge=0.0, le=1.0)
+    seed: int | None = None
+
+
+class WeatherParams(BaseModel):
+    """Parameters for rain, wind, and water."""
+
+    kind: Literal["rain", "wind", "water"] = "rain"
+    intensity: float = Field(default=0.5, ge=0.0, le=1.0)
+    tone: float = Field(default=0.5, ge=0.0, le=1.0)
+    motion: float = Field(default=0.5, ge=0.0, le=1.0)
     seed: int | None = None
 
 
@@ -193,7 +379,7 @@ class DatabendParams(BaseModel):
 
 
 class _RenderBase(BaseModel):
-    duration: float = Field(ge=0.05, le=60.0)
+    duration: float = Field(ge=0.05, le=MAX_DURATION)
     sample_rate: int = Field(default=44100, ge=8000, le=96000)
     stereo: bool = False
     effects: EffectsParams = Field(default_factory=EffectsParams)
@@ -277,11 +463,88 @@ class ModalRender(_RenderBase):
     params: ModalParams = Field(default_factory=ModalParams)
 
 
+class VocalRender(_RenderBase):
+    """Render request for vocal mode."""
+
+    mode: Literal["vocal"]
+    params: VocalParams = Field(default_factory=VocalParams)
+
+
+class ChoirRender(_RenderBase):
+    """Render request for choir mode."""
+
+    mode: Literal["choir"]
+    params: ChoirParams = Field(default_factory=ChoirParams)
+
+
+class TalkRender(_RenderBase):
+    """Render request for talk mode."""
+
+    mode: Literal["talk"]
+    params: TalkParams = Field(default_factory=TalkParams)
+
+
+class DroneRender(_RenderBase):
+    """Render request for drone mode."""
+
+    mode: Literal["drone"]
+    params: DroneParams = Field(default_factory=DroneParams)
+
+
+class FreezeRender(_RenderBase):
+    """Render request for freeze mode."""
+
+    mode: Literal["freeze"]
+    params: FreezeParams = Field(default_factory=FreezeParams)
+
+
+class DubRender(_RenderBase):
+    """Render request for dub mode."""
+
+    mode: Literal["dub"]
+    params: DubParams = Field(default_factory=DubParams)
+
+
+class AcidRender(_RenderBase):
+    """Render request for acid mode."""
+
+    mode: Literal["acid"]
+    params: AcidParams = Field(default_factory=AcidParams)
+
+
+class RumbleRender(_RenderBase):
+    """Render request for rumble mode."""
+
+    mode: Literal["rumble"]
+    params: RumbleParams = Field(default_factory=RumbleParams)
+
+
+class EuclidRender(_RenderBase):
+    """Render request for euclid mode."""
+
+    mode: Literal["euclid"]
+    params: EuclidParams = Field(default_factory=EuclidParams)
+
+
+class RoomRender(_RenderBase):
+    """Render request for room mode."""
+
+    mode: Literal["room"]
+    params: RoomParams = Field(default_factory=RoomParams)
+
+
+class WeatherRender(_RenderBase):
+    """Render request for weather mode."""
+
+    mode: Literal["weather"]
+    params: WeatherParams = Field(default_factory=WeatherParams)
+
+
 class DatabendRender(BaseModel):
     """Render request for databend mode (duration acts as a max-length cap)."""
 
     mode: Literal["databend"]
-    duration: float = Field(ge=0.05, le=60.0)
+    duration: float = Field(ge=0.05, le=MAX_DURATION)
     params: DatabendParams = Field(default_factory=DatabendParams)
     effects: EffectsParams = Field(default_factory=EffectsParams)
     adsr: AdsrEnvelope = Field(default_factory=AdsrEnvelope)
@@ -299,6 +562,17 @@ RenderModel = (
     | RiserRender
     | DrumRender
     | ModalRender
+    | VocalRender
+    | ChoirRender
+    | TalkRender
+    | DroneRender
+    | FreezeRender
+    | DubRender
+    | AcidRender
+    | RumbleRender
+    | EuclidRender
+    | RoomRender
+    | WeatherRender
     | DatabendRender
 )
 RenderRequest = Annotated[RenderModel, Field(discriminator="mode")]
@@ -352,6 +626,50 @@ class ModalClip(ModalRender, _NamedMixin):
     """Save request for modal mode."""
 
 
+class VocalClip(VocalRender, _NamedMixin):
+    """Save request for vocal mode."""
+
+
+class ChoirClip(ChoirRender, _NamedMixin):
+    """Save request for choir mode."""
+
+
+class TalkClip(TalkRender, _NamedMixin):
+    """Save request for talk mode."""
+
+
+class DroneClip(DroneRender, _NamedMixin):
+    """Save request for drone mode."""
+
+
+class FreezeClip(FreezeRender, _NamedMixin):
+    """Save request for freeze mode."""
+
+
+class DubClip(DubRender, _NamedMixin):
+    """Save request for dub mode."""
+
+
+class AcidClip(AcidRender, _NamedMixin):
+    """Save request for acid mode."""
+
+
+class RumbleClip(RumbleRender, _NamedMixin):
+    """Save request for rumble mode."""
+
+
+class EuclidClip(EuclidRender, _NamedMixin):
+    """Save request for euclid mode."""
+
+
+class RoomClip(RoomRender, _NamedMixin):
+    """Save request for room mode."""
+
+
+class WeatherClip(WeatherRender, _NamedMixin):
+    """Save request for weather mode."""
+
+
 class DatabendClip(DatabendRender, _NamedMixin):
     """Save request for databend mode."""
 
@@ -368,6 +686,17 @@ ClipSaveRequest = Annotated[
     | RiserClip
     | DrumClip
     | ModalClip
+    | VocalClip
+    | ChoirClip
+    | TalkClip
+    | DroneClip
+    | FreezeClip
+    | DubClip
+    | AcidClip
+    | RumbleClip
+    | EuclidClip
+    | RoomClip
+    | WeatherClip
     | DatabendClip,
     Field(discriminator="mode"),
 ]
@@ -442,6 +771,22 @@ def _synthesize_databend(request: DatabendRender) -> tuple[np.ndarray, int]:
             p.density,
             seed=42 if p.seed is None else p.seed,
         )
+    return samples, sample_rate
+
+
+def _load_freeze_source(filename: str) -> tuple[np.ndarray, int]:
+    """Read the saved clip a freeze request points at."""
+    if not filename:
+        raise HTTPException(status_code=422, detail="Pick a saved clip to freeze")
+    path = _validated_clip_path(filename)
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail=f"No such clip: {filename}")
+    try:
+        samples, sample_rate = generate.read_wav(str(path))
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    if len(samples) < 16:
+        raise HTTPException(status_code=422, detail="Clip is too short to freeze")
     return samples, sample_rate
 
 
@@ -559,7 +904,118 @@ def _synthesize(request: RenderModel) -> tuple[np.ndarray, int]:
                 decay=request.params.decay,
                 brightness=request.params.brightness,
                 interval=request.params.interval,
+                bow=request.params.bow,
                 seed=request.params.seed,
+                stereo=request.stereo,
+            )
+        elif isinstance(request, VocalRender):
+            samples = generate.generate_vocal(
+                request.duration,
+                request.sample_rate,
+                freq=request.params.freq,
+                vowels=request.params.vowels,
+                voice=request.params.voice,
+                formant_shift=request.params.formant_shift,
+                vibrato_rate=request.params.vibrato_rate,
+                vibrato_depth=request.params.vibrato_depth,
+                jitter=request.params.jitter,
+                breath=request.params.breath,
+                voices=request.params.voices,
+                detune=request.params.detune,
+                seed=request.params.seed,
+                stereo=request.stereo,
+            )
+        elif isinstance(request, ChoirRender):
+            samples = generate.generate_choir(
+                request.duration,
+                request.sample_rate,
+                freq=request.params.freq,
+                vowels=request.params.vowels,
+                voice=request.params.voice,
+                formant_shift=request.params.formant_shift,
+                voices=request.params.voices,
+                detune=request.params.detune,
+                drift=request.params.drift,
+                breath=request.params.breath,
+                bandwidth=request.params.bandwidth,
+                skirt=request.params.skirt,
+                spread=request.params.spread,
+                seed=request.params.seed,
+                stereo=request.stereo,
+            )
+        elif isinstance(request, TalkRender):
+            samples = generate.generate_talk(
+                request.duration,
+                request.sample_rate,
+                freq=request.params.freq,
+                text=request.params.text,
+                rate=request.params.rate,
+                consonants=request.params.consonants,
+                contour=request.params.contour,
+                voice=request.params.voice,
+                formant_shift=request.params.formant_shift,
+                breath=request.params.breath,
+                jitter=request.params.jitter,
+                seed=request.params.seed,
+                stereo=request.stereo,
+            )
+        elif isinstance(request, DroneRender):
+            samples = generate.generate_drone(
+                request.duration,
+                request.sample_rate,
+                **request.params.model_dump(),
+                stereo=request.stereo,
+            )
+        elif isinstance(request, FreezeRender):
+            source, source_rate = _load_freeze_source(request.params.source)
+            samples = generate.generate_freeze(
+                request.duration,
+                request.sample_rate,
+                source=source,
+                source_rate=source_rate,
+                **request.params.model_dump(exclude={"source"}),
+                stereo=request.stereo,
+            )
+        elif isinstance(request, DubRender):
+            samples = generate.generate_dub(
+                request.duration,
+                request.sample_rate,
+                **request.params.model_dump(),
+                stereo=request.stereo,
+            )
+        elif isinstance(request, AcidRender):
+            samples = generate.generate_acid(
+                request.duration,
+                request.sample_rate,
+                **request.params.model_dump(),
+                stereo=request.stereo,
+            )
+        elif isinstance(request, RumbleRender):
+            samples = generate.generate_rumble(
+                request.duration,
+                request.sample_rate,
+                **request.params.model_dump(),
+                stereo=request.stereo,
+            )
+        elif isinstance(request, EuclidRender):
+            samples = generate.generate_euclid(
+                request.duration,
+                request.sample_rate,
+                **request.params.model_dump(),
+                stereo=request.stereo,
+            )
+        elif isinstance(request, RoomRender):
+            samples = generate.generate_room(
+                request.duration,
+                request.sample_rate,
+                **request.params.model_dump(),
+                stereo=request.stereo,
+            )
+        elif isinstance(request, WeatherRender):
+            samples = generate.generate_weather(
+                request.duration,
+                request.sample_rate,
+                **request.params.model_dump(),
                 stereo=request.stereo,
             )
         else:
@@ -583,6 +1039,11 @@ def _synthesize(request: RenderModel) -> tuple[np.ndarray, int]:
         cutoff=request.effects.cutoff,
         resonance=request.effects.resonance,
         cutoff_end=request.effects.cutoff_end,
+        formant=request.effects.formant,
+        formant_amount=request.effects.formant_amount,
+        formant_shift=request.effects.formant_shift,
+        loop=request.mode in generate.LOOP_MODES
+        or (isinstance(request, ModalRender) and request.params.bow > 0),
     )
     samples = generate.apply_adsr(
         samples,
@@ -593,22 +1054,6 @@ def _synthesize(request: RenderModel) -> tuple[np.ndarray, int]:
         release=request.adsr.release,
     )
     return samples, sample_rate
-
-
-def _wav_bytes(samples: np.ndarray, sample_rate: int) -> bytes:
-    """Encode float samples in [-1, 1] as 16-bit WAV bytes.
-
-    Channel count is inferred from the array shape: (n,) encodes mono,
-    (n, 2) encodes interleaved stereo (C-order tobytes interleaves frames).
-    """
-    int16 = (np.clip(samples, -1.0, 1.0) * 32767).astype("<i2")
-    buffer = BytesIO()
-    with wave.open(buffer, "wb") as wav_file:
-        wav_file.setnchannels(2 if samples.ndim == 2 else 1)
-        wav_file.setsampwidth(2)
-        wav_file.setframerate(sample_rate)
-        wav_file.writeframes(int16.tobytes())
-    return buffer.getvalue()
 
 
 def _slugify(name: str) -> str:
@@ -652,7 +1097,9 @@ def _clip_info(path: Path) -> ClipInfo:
 def render_audio(request: RenderRequest) -> Response:
     """Render the requested audio and return it as WAV bytes."""
     samples, sample_rate = _synthesize(request)
-    return Response(content=_wav_bytes(samples, sample_rate), media_type="audio/wav")
+    return Response(
+        content=generate.wav_bytes(samples, sample_rate), media_type="audio/wav"
+    )
 
 
 @app.post("/api/databend/upload")
@@ -678,7 +1125,7 @@ async def upload_databend_source(
 def save_clip(request: ClipSaveRequest) -> ClipInfo:
     """Render the requested audio and save it as a named clip."""
     samples, sample_rate = _synthesize(request)
-    data = _wav_bytes(samples, sample_rate)
+    data = generate.wav_bytes(samples, sample_rate)
     clips_dir = CLIPS_DIR
     clips_dir.mkdir(parents=True, exist_ok=True)
     path = _unique_clip_path(clips_dir, _slugify(request.name))

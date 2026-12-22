@@ -4,7 +4,7 @@ import math
 
 import numpy as np
 
-from sound_generator.dsp import FILTER_TYPES
+from sound_generator.dsp import FILTER_TYPES, VOWEL_FORMANTS, VOWELS, _formant_coeffs
 
 
 def _biquad(
@@ -71,6 +71,54 @@ def _apply_filter(
     return result
 
 
+def _apply_formant(
+    out: np.ndarray, sample_rate: int, vowel: str, amount: float, shift: float
+) -> np.ndarray:
+    """Push the buffer through a static vowel's formant bank, mixed dry/wet.
+
+    A neutral tenor tract is used and ``shift`` scales it, which covers the
+    voice types without adding a second knob to the effects panel.
+
+    Args:
+        out: Input audio, shape (n,) or (n, 2).
+        sample_rate: Sample rate in Hz.
+        vowel: One of VOWELS.
+        amount: Dry/wet mix, 0-1.
+        shift: Vocal-tract scaling in semitones.
+
+    Returns:
+        Array with the same shape as the input.
+    """
+    if vowel not in VOWELS:
+        raise ValueError(f"Unknown formant vowel: {vowel!r}")
+    # Lazy import keeps scipy off the package's default import path.
+    from scipy.signal import lfilter  # type: ignore[import-untyped]
+
+    table = np.array(VOWEL_FORMANTS["tenor"][vowel], dtype=np.float64)
+    scale = 2.0 ** (shift / 12.0)
+    coeffs = _formant_coeffs(
+        table[:, 0] * scale,
+        10.0 ** (table[:, 1] / 20.0),
+        table[:, 2] * scale,
+        sample_rate,
+    )
+    mono = out.ndim == 1
+    work = out[:, np.newaxis] if mono else out
+    wet = np.zeros_like(work)
+    for pair in coeffs:
+        if pair is None:
+            continue
+        b, a = pair
+        wet += lfilter(b, a, work, axis=0)
+    wet_peak = np.max(np.abs(wet))
+    if wet_peak > 0:
+        # Match the dry level so the mix knob is a balance, not a volume drop.
+        wet = wet * (np.max(np.abs(work)) / wet_peak)
+    mix = float(np.clip(amount, 0.0, 1.0))
+    result = (1.0 - mix) * work + mix * wet
+    return result[:, 0] if mono else result
+
+
 def apply_effects(
     samples: np.ndarray,
     sample_rate: int,
@@ -82,16 +130,22 @@ def apply_effects(
     cutoff: float = 1000.0,
     resonance: float = 0.707,
     cutoff_end: float = 0.0,
+    formant: str = "off",
+    formant_amount: float = 1.0,
+    formant_shift: float = 0.0,
+    loop: bool = False,
 ) -> np.ndarray:
-    """Apply the effects chain: drive → wavefold → rate crush → bit crush → filter.
+    """Apply the chain: drive → wavefold → crush → formant → resonant filter.
 
     All defaults are exact no-ops. Drive uses a normalised tanh whose gain
     goes to identity as the amount approaches 0, so the knob has no jump.
     The wavefolder pre-gains by ``1 + fold`` and reflects through a
     period-4 triangle that is exact identity on [-1, 1]. Rate crush and
-    bit crush commute, so their order is presentational. The resonant
-    filter runs last so it can tame and animate the wideband harmonics the
-    distortions add; when ``filter_type`` is "off" no sample is touched.
+    bit crush commute, so their order is presentational. The formant stage
+    imposes a sung vowel on whatever came before it, so any mode can be made
+    to speak. The resonant filter runs last so it can tame and animate the
+    wideband harmonics the distortions add; when ``filter_type`` or
+    ``formant`` is "off" that stage touches no sample at all.
 
     Args:
         samples: Input audio, shape (n,) or (n, 2), values in [-1, 1].
@@ -104,10 +158,17 @@ def apply_effects(
         cutoff: Filter cutoff in Hz (sweep start), clamped to [10, 0.45 * sr].
         resonance: Filter Q, clamped to [0.5, 20].
         cutoff_end: Sweep target in Hz; 0 = static filter.
+        formant: Vowel to impose; one of VOWELS, or "off" to bypass.
+        formant_amount: Formant dry/wet mix, 0-1.
+        formant_shift: Vocal-tract scaling in semitones.
+        loop: Treat the clip as a loop: static filters run through it twice
+            and keep the second pass, so their state matches at the seam. A
+            swept filter ends somewhere else than it began and ignores this.
 
     Returns:
         Float32 array with the same shape as the input.
     """
+    num_samples = samples.shape[0]
     out = samples.astype(np.float64)
     gain = drive * 10.0
     if gain > 1e-6:
@@ -122,10 +183,17 @@ def apply_effects(
     if crush_bits < 16:
         levels = float(2 ** (max(crush_bits, 1) - 1))
         out = np.round(out * levels) / levels
+    if formant != "off":
+        work = np.concatenate((out, out)) if loop else out
+        work = _apply_formant(work, sample_rate, formant, formant_amount, formant_shift)
+        out = work[-num_samples:]
     if filter_type != "off":
-        out = _apply_filter(
-            out, sample_rate, filter_type, cutoff, resonance, cutoff_end
+        static = cutoff_end <= 0 or cutoff_end == cutoff
+        work = np.concatenate((out, out)) if loop and static else out
+        work = _apply_filter(
+            work, sample_rate, filter_type, cutoff, resonance, cutoff_end
         )
+        out = work[-num_samples:]
     return out.astype(np.float32)
 
 
