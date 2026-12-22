@@ -126,11 +126,12 @@ def generate_modal(
     decay: float = 0.6,
     brightness: float = 0.75,
     interval: float = 0.0,
+    bow: float = 0.0,
     amplitude: float = 0.8,
     seed: int | None = None,
     stereo: bool = False,
 ) -> np.ndarray:
-    """Generate struck modal resonances: bars, bells, bowls, and woodblocks.
+    """Generate struck or bowed resonances: bars, bells, bowls, glass, and wood.
 
     A shared noise-burst excitation (one strike, or a strike clock every
     ``interval`` seconds, cf. pluck) drives a bank of two-pole resonators —
@@ -140,6 +141,10 @@ def generate_modal(
     stereo each mode gets a static random pan, spreading the partials
     across the field.
 
+    ``bow`` crossfades from striking to a continuous, slowly swelling noise
+    excitation, which turns the material into a sustained pad. Any bowing
+    also makes the clip circular, so it loops without a seam.
+
     Args:
         duration_seconds: Length of the audio in seconds.
         sample_rate: Sample rate in Hz.
@@ -148,6 +153,7 @@ def generate_modal(
         decay: Ring time 0–1, mapped geometrically.
         brightness: High-mode weighting 0–1.
         interval: Seconds between strikes; <= 0 gives a single strike.
+        bow: Excitation blend — 0 struck, 1 bowed only.
         amplitude: Peak amplitude (0–1).
         seed: Optional RNG seed for strike gains/bursts and mode pans.
         stereo: Pan each mode across the stereo field.
@@ -181,6 +187,20 @@ def generate_modal(
         excitation[onset:end] += gain * (burst * fade)[: end - onset]
 
     tau_base = MODAL_DECAY_MULT[material] * 0.12 * 25.0**decay
+    warmup = 0
+    if bow > 0:
+        noise = rng.normal(0.0, 1.0, num_samples)
+        cycles = max(1, round(duration_seconds / 6.0))
+        swell_phase = rng.uniform(0.0, 2.0 * np.pi)
+        turn = 2.0 * np.pi * np.arange(num_samples) / num_samples
+        swell = 0.65 + 0.35 * np.sin(cycles * turn + swell_phase)
+        # Steady noise builds up over the ring time; this scales it back to
+        # roughly the level a single strike reaches.
+        level = 6.0 / np.sqrt(tau_base * sample_rate)
+        excitation = (1.0 - bow) * excitation + bow * level * swell * noise
+        # Run in from the clip's own tail until the resonators have settled.
+        warmup = int(7.0 * tau_base * sample_rate)
+        excitation = np.take(excitation, np.arange(-warmup, num_samples), mode="wrap")
     buffer = _new_buffer(num_samples, stereo)
     for i, (ratio, gain, decay_scale) in enumerate(table):
         mode_freq = freq * ratio
@@ -192,7 +212,7 @@ def generate_modal(
         # mode balance follows the material table.
         b = [0.0, gain * brightness**i * np.sin(omega)]
         a = [1.0, -2.0 * pole * np.cos(omega), pole * pole]
-        voice = lfilter(b, a, excitation)
+        voice = lfilter(b, a, excitation)[warmup:]
         if stereo:
             left, right = _pan_gains(float(pans[i]))
             buffer[:, 0] += left * voice

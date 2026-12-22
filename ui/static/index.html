@@ -11,7 +11,7 @@
 <body>
   <header class="topbar">
     <h1>Sound&nbsp;Generator</h1>
-    <span class="topbar-sub">noise · bytebeat · fm · harmonics · swarm · cloud · crackle · pluck · riser · drums · modal · vocal · choir · talk · databend</span>
+    <span class="topbar-sub">noise · bytebeat · fm · harmonics · swarm · cloud · crackle · pluck · riser · drums · modal · vocal · choir · talk · databend · drone · freeze · dub · acid · rumble · euclid · room · weather</span>
   </header>
 
   <main class="layout">
@@ -34,6 +34,14 @@
         <button class="tab" role="tab" data-mode="choir">Choir</button>
         <button class="tab" role="tab" data-mode="talk">Talk</button>
         <button class="tab" role="tab" data-mode="databend">Databend</button>
+        <button class="tab" role="tab" data-mode="drone">Drone</button>
+        <button class="tab" role="tab" data-mode="freeze">Freeze</button>
+        <button class="tab" role="tab" data-mode="dub">Dub</button>
+        <button class="tab" role="tab" data-mode="acid">Acid</button>
+        <button class="tab" role="tab" data-mode="rumble">Rumble</button>
+        <button class="tab" role="tab" data-mode="euclid">Euclid</button>
+        <button class="tab" role="tab" data-mode="room">Room</button>
+        <button class="tab" role="tab" data-mode="weather">Weather</button>
       </div>
 
       <!-- Noise -->
@@ -94,6 +102,35 @@
         <div class="param-mount" data-mount="talk"></div>
       </div>
 
+      <div class="pane" data-mode="drone">
+        <div class="param-mount" data-mount="drone"></div>
+      </div>
+      <div class="pane" data-mode="freeze">
+        <div class="field">
+          <label for="freeze-source">Clip</label>
+          <select id="freeze-source"></select>
+        </div>
+        <div class="param-mount" data-mount="freeze"></div>
+      </div>
+      <div class="pane" data-mode="dub">
+        <div class="param-mount" data-mount="dub"></div>
+      </div>
+      <div class="pane" data-mode="acid">
+        <div class="param-mount" data-mount="acid"></div>
+      </div>
+      <div class="pane" data-mode="rumble">
+        <div class="param-mount" data-mount="rumble"></div>
+      </div>
+      <div class="pane" data-mode="euclid">
+        <div class="param-mount" data-mount="euclid"></div>
+      </div>
+      <div class="pane" data-mode="room">
+        <div class="param-mount" data-mount="room"></div>
+      </div>
+      <div class="pane" data-mode="weather">
+        <div class="param-mount" data-mount="weather"></div>
+      </div>
+
       <!-- Databend -->
       <div class="pane" data-mode="databend">
         <div class="field">
@@ -125,7 +162,9 @@
 
       <!-- Global -->
       <div class="section-title">Global</div>
-      <div class="param-mount" data-mount="global"></div>
+      <div class="param-mount" data-mount="tempo"></div>
+      <div class="param-mount" data-mount="length-seconds"></div>
+      <div class="param-mount" data-mount="length-bars" hidden></div>
       <div class="field">
         <label for="sample-rate">Sample rate</label>
         <select id="sample-rate">

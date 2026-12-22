@@ -133,6 +133,7 @@ def apply_effects(
     formant: str = "off",
     formant_amount: float = 1.0,
     formant_shift: float = 0.0,
+    loop: bool = False,
 ) -> np.ndarray:
     """Apply the chain: drive → wavefold → crush → formant → resonant filter.
 
@@ -160,10 +161,14 @@ def apply_effects(
         formant: Vowel to impose; one of VOWELS, or "off" to bypass.
         formant_amount: Formant dry/wet mix, 0-1.
         formant_shift: Vocal-tract scaling in semitones.
+        loop: Treat the clip as a loop: static filters run through it twice
+            and keep the second pass, so their state matches at the seam. A
+            swept filter ends somewhere else than it began and ignores this.
 
     Returns:
         Float32 array with the same shape as the input.
     """
+    num_samples = samples.shape[0]
     out = samples.astype(np.float64)
     gain = drive * 10.0
     if gain > 1e-6:
@@ -179,11 +184,16 @@ def apply_effects(
         levels = float(2 ** (max(crush_bits, 1) - 1))
         out = np.round(out * levels) / levels
     if formant != "off":
-        out = _apply_formant(out, sample_rate, formant, formant_amount, formant_shift)
+        work = np.concatenate((out, out)) if loop else out
+        work = _apply_formant(work, sample_rate, formant, formant_amount, formant_shift)
+        out = work[-num_samples:]
     if filter_type != "off":
-        out = _apply_filter(
-            out, sample_rate, filter_type, cutoff, resonance, cutoff_end
+        static = cutoff_end <= 0 or cutoff_end == cutoff
+        work = np.concatenate((out, out)) if loop and static else out
+        work = _apply_filter(
+            work, sample_rate, filter_type, cutoff, resonance, cutoff_end
         )
+        out = work[-num_samples:]
     return out.astype(np.float32)
 
 

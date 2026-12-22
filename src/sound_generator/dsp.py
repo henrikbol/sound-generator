@@ -10,12 +10,31 @@ GRAIN_SOURCES = ("sine", "noise")
 FILTER_TYPES = ("off", "lowpass", "bandpass", "highpass")
 DRUM_TYPES = ("kick", "snare", "hihat", "sub")
 RISER_DIRECTIONS = ("up", "down")
+DUB_RHYTHMS = ("single", "offbeat", "dub", "push", "sparse")
+PERC_KITS = ("drums", "wood", "metal", "glass")
+WEATHER_KINDS = ("rain", "wind", "water")
+# Modes whose generators wrap around the clip boundary, so the effects chain
+# should wrap its filter state too.
+LOOP_MODES = ("drone", "freeze", "dub", "acid", "rumble", "euclid", "room", "weather")
 VOWELS = ("a", "e", "i", "o", "u")
 VOICE_TYPES = ("bass", "tenor", "alto", "soprano")
 
+# Open voicings in semitones above the root, shared by drone and dub.
+CHORD_VOICINGS: dict[str, tuple[int, ...]] = {
+    "root": (0, 12),
+    "fifth": (0, 7, 12),
+    "minor": (0, 7, 12, 15),
+    "sus2": (0, 7, 12, 14),
+    "sus4": (0, 7, 12, 17),
+    "min7": (0, 7, 10, 15),
+    "min9": (0, 7, 10, 14, 15),
+    "min11": (0, 7, 10, 15, 17),
+    "maj7": (0, 7, 11, 16),
+}
+
 # Per material: (freq_ratio, gain, decay_scale) per mode. Ratios are classic
 # modal series — free bar (transverse), Risset church bell, singing bowl,
-# woodblock. decay_scale shortens higher modes; MODAL_DECAY_MULT scales the
+# wine glass, woodblock. decay_scale shortens higher modes; MODAL_DECAY_MULT scales the
 # whole material's ring time.
 MODAL_MATERIALS: dict[str, tuple[tuple[float, float, float], ...]] = {
     "bar": (
@@ -44,6 +63,13 @@ MODAL_MATERIALS: dict[str, tuple[tuple[float, float, float], ...]] = {
         (8.16, 0.18, 0.35),
         (11.66, 0.1, 0.25),
     ),
+    "glass": (
+        (1.0, 1.0, 1.0),
+        (2.32, 0.5, 0.7),
+        (4.25, 0.3, 0.5),
+        (6.63, 0.15, 0.35),
+        (9.38, 0.08, 0.25),
+    ),
     "wood": (
         (1.0, 1.0, 1.0),
         (2.55, 0.5, 0.5),
@@ -52,7 +78,7 @@ MODAL_MATERIALS: dict[str, tuple[tuple[float, float, float], ...]] = {
     ),
 }
 
-MODAL_DECAY_MULT = {"bar": 0.8, "bell": 1.2, "bowl": 1.8, "wood": 0.15}
+MODAL_DECAY_MULT = {"bar": 0.8, "bell": 1.2, "bowl": 1.8, "glass": 1.4, "wood": 0.15}
 
 # Per voice type and vowel: five formants of (freq_hz, gain_db, bandwidth_hz).
 # The classic sung-vowel measurements published in the Csound manual — F1/F2
@@ -128,6 +154,54 @@ def _add_event(
         left, right = _pan_gains(pan)
         buffer[start:end, 0] += left * part
         buffer[start:end, 1] += right * part
+
+
+def _add_wrapped(
+    buffer: np.ndarray, start: int, chunk: np.ndarray, pan: float = 0.0
+) -> None:
+    """Mix a mono chunk into a buffer, wrapping any overhang to the start.
+
+    Args:
+        buffer: Target buffer, shape (n,) or (n, 2). Modified in place.
+        start: Sample offset at which the chunk begins.
+        chunk: Mono samples to add; may be longer than the buffer.
+        pan: Stereo position in [-1, 1]; ignored for mono buffers.
+    """
+    num_samples = buffer.shape[0]
+    start %= num_samples
+    offset = 0
+    while offset < len(chunk):
+        part = chunk[offset : offset + num_samples - start]
+        _add_event(buffer, start, part, pan)
+        offset += len(part)
+        start = 0
+
+
+def _step_onsets(num_samples: int, sample_rate: int, bpm: float) -> np.ndarray:
+    """Return the sample offset of every 16th note that starts inside the clip."""
+    step = 15.0 / bpm * sample_rate
+    # The epsilon stops float error adding a step at an exact bar boundary.
+    count = max(1, int(np.ceil(num_samples / step - 1e-3)))
+    return np.minimum(np.round(np.arange(count) * step), num_samples - 1).astype(int)
+
+
+def _blep_saw(cycles: np.ndarray, increment: np.ndarray | float) -> np.ndarray:
+    """Evaluate a polyBLEP saw, which aliases far less than ``_waveform``.
+
+    Args:
+        cycles: Oscillator phase in cycles.
+        increment: Phase advance per sample in cycles.
+
+    Returns:
+        Saw samples, nominally in [-1, 1].
+    """
+    frac = cycles % 1.0
+    out = 2.0 * frac - 1.0
+    after = frac / increment
+    before = (frac - 1.0) / increment
+    out -= np.where(after < 1.0, 2.0 * after - after**2 - 1.0, 0.0)
+    out -= np.where(before > -1.0, before**2 + 2.0 * before + 1.0, 0.0)
+    return out
 
 
 def _normalize(signal: np.ndarray, amplitude: float) -> np.ndarray:

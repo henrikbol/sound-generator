@@ -9,7 +9,11 @@
 
 // Modes whose params take a seed — fm/bytebeat are deterministic and never get one.
 // databend always sends one; the server threads it into granular only.
-const STOCHASTIC_MODES = ["random", "harmonics", "swarm", "graincloud", "crackle", "pluck", "riser", "drum", "modal", "vocal", "choir", "talk", "databend"];
+const STOCHASTIC_MODES = ["random", "harmonics", "swarm", "graincloud", "crackle", "pluck", "riser", "drum", "modal", "vocal", "choir", "talk", "databend",
+                          "drone", "freeze", "dub", "acid", "rumble", "euclid", "room", "weather"];
+
+// Sequenced modes: they take the global tempo and are measured in bars.
+const TEMPO_MODES = ["dub", "acid", "rumble", "euclid"];
 
 function rollSeed() {
   return 1 + Math.floor(Math.random() * 0x7fffffff);
@@ -17,7 +21,8 @@ function rollSeed() {
 
 const state = {
   mode: "random",
-  duration: 2.0,
+  duration: 2.0, // seconds; used when length.unit is "seconds"
+  length: { unit: "seconds", bars: 4, bpm: 122 },
   sampleRate: 44100,
   stereo: false,
   adsr: { attack: 0.0, decay: 0.0, sustain: 1.0, release: 0.0 },
@@ -34,13 +39,23 @@ const state = {
     pluck: { freq: 220.0, decay: 0.6, interval: 0.5 },
     riser: { freq: 110.0, octaves: 2.0, voices: 3, detune: 18, noise_mix: 0.5, curve: 2.0, direction: "up" },
     drum: { drum_type: "kick", tune: 0, decay: 0.5, tone: 0.5 },
-    modal: { freq: 220.0, material: "bell", decay: 0.6, brightness: 0.75, interval: 0 },
+    modal: { freq: 220.0, material: "bell", decay: 0.6, brightness: 0.75, interval: 0, bow: 0 },
     vocal: { freq: 130.0, vowels: "a e i o u", voice: "tenor", formant_shift: 0, vibrato_rate: 5.5,
              vibrato_depth: 0.3, jitter: 0.02, breath: 0.15, voices: 1, detune: 15 },
     choir: { freq: 140.0, vowels: "a", voice: "alto", formant_shift: 0, voices: 6, detune: 25,
              drift: 0.3, breath: 0.2, bandwidth: 1.0, skirt: 0.5, spread: 0.8 },
     talk: { freq: 110.0, text: "hello world", rate: 3.5, consonants: 0.8, contour: 4.0,
             voice: "tenor", formant_shift: 0, breath: 0.1, jitter: 0.05 },
+    drone: { freq: 55, voicing: "fifth", width: 20, brightness: 0.3, motion: 0.5, sub: 0.3, air: 0.1 },
+    freeze: { source: "", position: 0.3, window: 0.5, transpose: 0, smear: 10, motion: 0.3 },
+    dub: { freq: 110, voicing: "min9", rhythm: "offbeat", cutoff: 500, env: 2, resonance: 1.5,
+           decay: 0.25, detune: 12, hiss: 0.1, variation: 0.4 },
+    acid: { freq: 55, density: 0.7, slide: 0.25, accent: 0.3, cutoff: 300, resonance: 8, env: 2.5,
+            decay: 0.2, motion: 0.3, square: 0 },
+    rumble: { tune: 0, kick: 1, rumble: 0.6, decay: 0.4, tone: 110, drive: 0.4, groove: 0.4 },
+    euclid: { kit: "wood", density: 0.5, swing: 0.2, evolve: 0.3, humanize: 0.4, tune: 0, decay: 0.3 },
+    room: { hiss: 0.4, hum: 0.3, hum_freq: 50, rumble: 0.4, wow: 0.3 },
+    weather: { kind: "rain", intensity: 0.5, tone: 0.5, motion: 0.5 },
     databend: { bend: "granular", source: "demo", sample_rate: 44100, scale: "pentatonic",
                 bpm: 120, divisions: 4, grain_ms: 20, density: 2.0 },
   },
@@ -220,8 +235,8 @@ const PARAM_DEFS = [
     hint: "Fundamental of the resonator bank.",
     get: () => state.params.modal.freq, set: (v) => (state.params.modal.freq = v) },
   { mount: "modal", key: "material", label: "material", type: "select",
-    options: ["bar", "bell", "bowl", "wood"],
-    hint: "Mode table: metal bar, church bell, singing bowl, woodblock.",
+    options: ["bar", "bell", "bowl", "glass", "wood"],
+    hint: "Mode table: metal bar, church bell, singing bowl, wine glass, woodblock.",
     get: () => state.params.modal.material, set: (v) => (state.params.modal.material = v) },
   { mount: "modal", key: "decay", label: "decay", min: 0, max: 1, step: 0.01,
     hint: "Ring time — woodblock tick to minute-long bowl.",
@@ -232,6 +247,9 @@ const PARAM_DEFS = [
   { mount: "modal", key: "interval", label: "interval s", min: 0, max: 10, step: 0.05,
     hint: "Strike clock — 0 = single hit.",
     get: () => state.params.modal.interval, set: (v) => (state.params.modal.interval = v) },
+  { mount: "modal", key: "bow", label: "bow", min: 0, max: 1, step: 0.01,
+    hint: "0: struck — 1: bowed into a continuous pad. Any bowing makes the clip loop.",
+    get: () => state.params.modal.bow, set: (v) => (state.params.modal.bow = v) },
 
   // Vocal
   { mount: "vocal", key: "freq", label: "freq Hz", min: 40, max: 1200, step: 1,
@@ -356,8 +374,197 @@ const PARAM_DEFS = [
   { mount: "databend-granular", key: "density", label: "density", min: 0.5, max: 8, step: 0.1,
     hint: "Grain overlap factor. Higher: denser wash (and more bytes per second). Grain noise follows the seed.",
     get: () => state.params.databend.density, set: (v) => (state.params.databend.density = v) },
+  // Drone
+  { mount: "drone", key: "freq", label: "root Hz", min: 20, max: 1000, step: 0.01,
+    hint: "Root note. A1 = 55, C2 = 65.41, D2 = 73.42, F1 = 43.65.",
+    get: () => state.params.drone.freq, set: (v) => (state.params.drone.freq = v) },
+  { mount: "drone", key: "voicing", label: "voicing", type: "select",
+    options: ["root", "fifth", "minor", "sus2", "sus4", "min7", "min9", "min11", "maj7"],
+    hint: "Open chord stacked on the root.",
+    get: () => state.params.drone.voicing, set: (v) => (state.params.drone.voicing = v) },
+  { mount: "drone", key: "width", label: "width ¢", min: 0, max: 100, step: 1,
+    hint: "Blur around each harmonic. Low: glassy, still — high: choir-like haze.",
+    get: () => state.params.drone.width, set: (v) => (state.params.drone.width = v) },
+  { mount: "drone", key: "brightness", label: "brightness", min: 0, max: 1, step: 0.01,
+    hint: "Harmonic rolloff. Low: dark, dub-like — high: open, buzzing.",
+    get: () => state.params.drone.brightness, set: (v) => (state.params.drone.brightness = v) },
+  { mount: "drone", key: "motion", label: "motion", min: 0, max: 1, step: 0.01,
+    hint: "Depth of the slow swells moving through the spectrum.",
+    get: () => state.params.drone.motion, set: (v) => (state.params.drone.motion = v) },
+  { mount: "drone", key: "sub", label: "sub", min: 0, max: 1, step: 0.01,
+    hint: "Pure low sine under the chord.",
+    get: () => state.params.drone.sub, set: (v) => (state.params.drone.sub = v) },
+  { mount: "drone", key: "air", label: "air", min: 0, max: 1, step: 0.01,
+    hint: "Breathy noise layer on top.",
+    get: () => state.params.drone.air, set: (v) => (state.params.drone.air = v) },
+  // Freeze
+  { mount: "freeze", key: "position", label: "position", min: 0, max: 1, step: 0.01,
+    hint: "Which moment of the clip to freeze, start to end.",
+    get: () => state.params.freeze.position, set: (v) => (state.params.freeze.position = v) },
+  { mount: "freeze", key: "window", label: "window s", min: 0.05, max: 4, step: 0.05,
+    hint: "Length of the frozen moment. Short: blurred, grainy — long: distinct pitches.",
+    get: () => state.params.freeze.window, set: (v) => (state.params.freeze.window = v) },
+  { mount: "freeze", key: "transpose", label: "transpose st", min: -24, max: 24, step: 1,
+    hint: "Pitch shift in semitones. -12 makes a dark pad out of almost anything.",
+    get: () => state.params.freeze.transpose, set: (v) => (state.params.freeze.transpose = v) },
+  { mount: "freeze", key: "smear", label: "smear ¢", min: 0, max: 200, step: 1,
+    hint: "Spectral blur. High: harmonies melt into haze.",
+    get: () => state.params.freeze.smear, set: (v) => (state.params.freeze.smear = v) },
+  { mount: "freeze", key: "motion", label: "motion", min: 0, max: 1, step: 0.01,
+    hint: "Depth of the slow swells moving through the spectrum.",
+    get: () => state.params.freeze.motion, set: (v) => (state.params.freeze.motion = v) },
+  // Dub
+  { mount: "dub", key: "freq", label: "root Hz", min: 20, max: 1000, step: 0.01,
+    hint: "Chord root. A2 = 110, C3 = 130.81, F2 = 87.31.",
+    get: () => state.params.dub.freq, set: (v) => (state.params.dub.freq = v) },
+  { mount: "dub", key: "voicing", label: "voicing", type: "select",
+    options: ["root", "fifth", "minor", "sus2", "sus4", "min7", "min9", "min11", "maj7"],
+    hint: "Chord shape. min7 and min9 are the classic dub-techno sound.",
+    get: () => state.params.dub.voicing, set: (v) => (state.params.dub.voicing = v) },
+  { mount: "dub", key: "rhythm", label: "rhythm", type: "select",
+    options: ["single", "offbeat", "dub", "push", "sparse"],
+    hint: "Stab placement in the bar. single: one-shot for a sampler.",
+    get: () => state.params.dub.rhythm, set: (v) => (state.params.dub.rhythm = v) },
+  { mount: "dub", key: "cutoff", label: "cutoff Hz", min: 50, max: 8000, step: 1,
+    hint: "Where the filter rests after closing.",
+    get: () => state.params.dub.cutoff, set: (v) => (state.params.dub.cutoff = v) },
+  { mount: "dub", key: "env", label: "env oct", min: 0, max: 5, step: 0.05,
+    hint: "How far each stab opens the filter.",
+    get: () => state.params.dub.env, set: (v) => (state.params.dub.env = v) },
+  { mount: "dub", key: "resonance", label: "res Q", min: 0.5, max: 12, step: 0.1,
+    hint: "Filter peak. Low: soft — high: nasal, whistling.",
+    get: () => state.params.dub.resonance, set: (v) => (state.params.dub.resonance = v) },
+  { mount: "dub", key: "decay", label: "decay s", min: 0.03, max: 2, step: 0.01,
+    hint: "Stab length. Short: percussive — long: pad-like.",
+    get: () => state.params.dub.decay, set: (v) => (state.params.dub.decay = v) },
+  { mount: "dub", key: "detune", label: "detune ¢", min: 0, max: 60, step: 1,
+    hint: "Spread between oscillators. In stereo it sets the width.",
+    get: () => state.params.dub.detune, set: (v) => (state.params.dub.detune = v) },
+  { mount: "dub", key: "hiss", label: "hiss", min: 0, max: 1, step: 0.01,
+    hint: "Noise inside the stab, for a worn-tape edge.",
+    get: () => state.params.dub.hiss, set: (v) => (state.params.dub.hiss = v) },
+  { mount: "dub", key: "variation", label: "variation", min: 0, max: 1, step: 0.01,
+    hint: "How much each stab differs in level and brightness.",
+    get: () => state.params.dub.variation, set: (v) => (state.params.dub.variation = v) },
+  // Acid
+  { mount: "acid", key: "freq", label: "root Hz", min: 20, max: 440, step: 0.01,
+    hint: "Root note. A1 = 55, F1 = 43.65, C2 = 65.41.",
+    get: () => state.params.acid.freq, set: (v) => (state.params.acid.freq = v) },
+  { mount: "acid", key: "density", label: "density", min: 0, max: 1, step: 0.01,
+    hint: "How many of the 16 steps play.",
+    get: () => state.params.acid.density, set: (v) => (state.params.acid.density = v) },
+  { mount: "acid", key: "slide", label: "slide", min: 0, max: 1, step: 0.01,
+    hint: "Chance that a note glides into the next.",
+    get: () => state.params.acid.slide, set: (v) => (state.params.acid.slide = v) },
+  { mount: "acid", key: "accent", label: "accent", min: 0, max: 1, step: 0.01,
+    hint: "Chance that a note is louder and opens the filter further.",
+    get: () => state.params.acid.accent, set: (v) => (state.params.acid.accent = v) },
+  { mount: "acid", key: "cutoff", label: "cutoff Hz", min: 50, max: 5000, step: 1,
+    hint: "Filter resting point. Low: rubbery sub — high: biting.",
+    get: () => state.params.acid.cutoff, set: (v) => (state.params.acid.cutoff = v) },
+  { mount: "acid", key: "resonance", label: "res Q", min: 0.5, max: 14, step: 0.1,
+    hint: "Filter squelch.",
+    get: () => state.params.acid.resonance, set: (v) => (state.params.acid.resonance = v) },
+  { mount: "acid", key: "env", label: "env oct", min: 0, max: 5, step: 0.05,
+    hint: "How far each note opens the filter.",
+    get: () => state.params.acid.env, set: (v) => (state.params.acid.env = v) },
+  { mount: "acid", key: "decay", label: "decay s", min: 0.02, max: 2, step: 0.01,
+    hint: "How fast the filter closes. Short: plucky — long: squelching.",
+    get: () => state.params.acid.decay, set: (v) => (state.params.acid.decay = v) },
+  { mount: "acid", key: "motion", label: "motion", min: 0, max: 1, step: 0.01,
+    hint: "Slow filter drift, once around the whole clip.",
+    get: () => state.params.acid.motion, set: (v) => (state.params.acid.motion = v) },
+  { mount: "acid", key: "square", label: "square", min: 0, max: 1, step: 0.01,
+    hint: "0: saw — 1: square (hollow, woody).",
+    get: () => state.params.acid.square, set: (v) => (state.params.acid.square = v) },
+  // Rumble
+  { mount: "rumble", key: "tune", label: "tune st", min: -12, max: 12, step: 0.5,
+    hint: "Pitch of kick and rumble. 0 is about 50 Hz (G1).",
+    get: () => state.params.rumble.tune, set: (v) => (state.params.rumble.tune = v) },
+  { mount: "rumble", key: "kick", label: "kick", min: 0, max: 1, step: 0.01,
+    hint: "Kick level. 0: rumble only, to layer under your own kick.",
+    get: () => state.params.rumble.kick, set: (v) => (state.params.rumble.kick = v) },
+  { mount: "rumble", key: "rumble", label: "rumble", min: 0, max: 1, step: 0.01,
+    hint: "Level of the rolling low end.",
+    get: () => state.params.rumble.rumble, set: (v) => (state.params.rumble.rumble = v) },
+  { mount: "rumble", key: "decay", label: "decay", min: 0, max: 1, step: 0.01,
+    hint: "Kick tail and rumble length.",
+    get: () => state.params.rumble.decay, set: (v) => (state.params.rumble.decay = v) },
+  { mount: "rumble", key: "tone", label: "tone Hz", min: 40, max: 400, step: 1,
+    hint: "Rumble lowpass. Low: felt more than heard — high: growling.",
+    get: () => state.params.rumble.tone, set: (v) => (state.params.rumble.tone = v) },
+  { mount: "rumble", key: "drive", label: "drive", min: 0, max: 1, step: 0.01,
+    hint: "Rumble saturation.",
+    get: () => state.params.rumble.drive, set: (v) => (state.params.rumble.drive = v) },
+  { mount: "rumble", key: "groove", label: "groove", min: 0, max: 1, step: 0.01,
+    hint: "Level differences between the 16th notes.",
+    get: () => state.params.rumble.groove, set: (v) => (state.params.rumble.groove = v) },
+  // Euclid
+  { mount: "euclid", key: "kit", label: "kit", type: "select",
+    options: ["drums", "wood", "metal", "glass"],
+    hint: "Sound set: four layers of drum or struck-material hits.",
+    get: () => state.params.euclid.kit, set: (v) => (state.params.euclid.kit = v) },
+  { mount: "euclid", key: "density", label: "density", min: 0, max: 1, step: 0.01,
+    hint: "How busy the layers are. 0.5 is the kit as designed.",
+    get: () => state.params.euclid.density, set: (v) => (state.params.euclid.density = v) },
+  { mount: "euclid", key: "swing", label: "swing", min: 0, max: 1, step: 0.01,
+    hint: "Delays every second 16th. 0.2–0.4 suits house.",
+    get: () => state.params.euclid.swing, set: (v) => (state.params.euclid.swing = v) },
+  { mount: "euclid", key: "evolve", label: "evolve", min: 0, max: 1, step: 0.01,
+    hint: "Chance per bar that a layer shifts or drops a hit.",
+    get: () => state.params.euclid.evolve, set: (v) => (state.params.euclid.evolve = v) },
+  { mount: "euclid", key: "humanize", label: "humanize", min: 0, max: 1, step: 0.01,
+    hint: "Random variation in hit level.",
+    get: () => state.params.euclid.humanize, set: (v) => (state.params.euclid.humanize = v) },
+  { mount: "euclid", key: "tune", label: "tune st", min: -24, max: 24, step: 0.5,
+    hint: "Pitch offset in semitones.",
+    get: () => state.params.euclid.tune, set: (v) => (state.params.euclid.tune = v) },
+  { mount: "euclid", key: "decay", label: "decay", min: 0, max: 1, step: 0.01,
+    hint: "Ring time of the hits.",
+    get: () => state.params.euclid.decay, set: (v) => (state.params.euclid.decay = v) },
+  // Room
+  { mount: "room", key: "hiss", label: "hiss", min: 0, max: 1, step: 0.01,
+    hint: "Tape hiss.",
+    get: () => state.params.room.hiss, set: (v) => (state.params.room.hiss = v) },
+  { mount: "room", key: "hum", label: "hum", min: 0, max: 1, step: 0.01,
+    hint: "Mains hum.",
+    get: () => state.params.room.hum, set: (v) => (state.params.room.hum = v) },
+  { mount: "room", key: "hum_freq", label: "mains Hz", type: "select",
+    options: [{"value": "50", "label": "50 Hz (Europe)"}, {"value": "60", "label": "60 Hz (US)"}],
+    hint: "Mains frequency of the hum.",
+    get: () => String(state.params.room.hum_freq), set: (v) => (state.params.room.hum_freq = Number(v)) },
+  { mount: "room", key: "rumble", label: "rumble", min: 0, max: 1, step: 0.01,
+    hint: "Distant traffic and air handling.",
+    get: () => state.params.room.rumble, set: (v) => (state.params.room.rumble = v) },
+  { mount: "room", key: "wow", label: "wow", min: 0, max: 1, step: 0.01,
+    hint: "Tape instability: wandering hum, fluttering hiss.",
+    get: () => state.params.room.wow, set: (v) => (state.params.room.wow = v) },
+  // Weather
+  { mount: "weather", key: "kind", label: "kind", type: "select",
+    options: ["rain", "wind", "water"],
+    hint: "Which field recording to imitate.",
+    get: () => state.params.weather.kind, set: (v) => (state.params.weather.kind = v) },
+  { mount: "weather", key: "intensity", label: "intensity", min: 0, max: 1, step: 0.01,
+    hint: "Drizzle to downpour, breeze to gale, trickle to torrent.",
+    get: () => state.params.weather.intensity, set: (v) => (state.params.weather.intensity = v) },
+  { mount: "weather", key: "tone", label: "tone", min: 0, max: 1, step: 0.01,
+    hint: "Dark to bright.",
+    get: () => state.params.weather.tone, set: (v) => (state.params.weather.tone = v) },
+  { mount: "weather", key: "motion", label: "motion", min: 0, max: 1, step: 0.01,
+    hint: "Depth of the slow gusts.",
+    get: () => state.params.weather.motion, set: (v) => (state.params.weather.motion = v) },
   // Global
-  { mount: "global", key: "duration", label: "duration s", min: 0.05, max: 30, step: 0.05,
+  { mount: "tempo", key: "bpm", label: "bpm", min: 60, max: 200, step: 0.01,
+    hint: "Tempo for clip length in bars and for the Dub, Acid, Rumble, and Euclid patterns.",
+    get: () => state.length.bpm, set: (v) => (state.length.bpm = v) },
+  { mount: "tempo", key: "unit", label: "length in", type: "select", options: ["seconds", "bars"],
+    hint: "bars: the clip is an exact number of 4/4 bars at the tempo above.",
+    get: () => state.length.unit,
+    set: (v) => { state.length.unit = v; updateLengthMounts(); } },
+  { mount: "length-bars", key: "bars", label: "bars", min: 1, max: 32, step: 1,
+    hint: "Clip length in 4/4 bars.",
+    get: () => state.length.bars, set: (v) => (state.length.bars = v) },
+  { mount: "length-seconds", key: "duration", label: "duration s", min: 0.05, max: 60, step: 0.05,
     hint: "Clip length in seconds.",
     get: () => state.duration, set: (v) => (state.duration = v) },
   // ADSR
@@ -463,15 +670,21 @@ function effectiveSeed() {
   return state.pinnedSeed ?? state.rolledSeed;
 }
 
+function clipDuration() {
+  const { unit, bars, bpm } = state.length;
+  return unit === "bars" ? (bars * 240) / bpm : state.duration;
+}
+
 function renderBody() {
   const params = { ...state.params[state.mode] };
   if (STOCHASTIC_MODES.includes(state.mode)) params.seed = effectiveSeed();
+  if (TEMPO_MODES.includes(state.mode)) params.bpm = state.length.bpm;
   if (state.mode === "databend") {
     // No top-level sample_rate/stereo — databend is mono and audify's rate
     // lives in params.sample_rate (scale/granular are fixed at 44100).
     return {
       mode: "databend",
-      duration: state.duration,
+      duration: clipDuration(),
       params,
       adsr: { ...state.adsr },
       effects: { ...state.effects },
@@ -479,7 +692,7 @@ function renderBody() {
   }
   return {
     mode: state.mode,
-    duration: state.duration,
+    duration: clipDuration(),
     sample_rate: state.sampleRate,
     stereo: state.stereo,
     params,
@@ -536,6 +749,30 @@ function suggestName() {
       name = `talk-${words.slice(0, 3).join("-") || "babble"}`;
       break;
     }
+    case "drone":
+      name = `drone-${p.drone.voicing}-${fmtNum(p.drone.freq)}`;
+      break;
+    case "freeze":
+      name = `freeze-${p.freeze.source.replace(/(-[\d-]+bpm-\d+bar)?(-st)?(-\d+)?\.wav$/, "").slice(0, 32) || "clip"}`;
+      break;
+    case "dub":
+      name = `dub-${p.dub.voicing}-${p.dub.rhythm}-${fmtNum(p.dub.freq)}`;
+      break;
+    case "acid":
+      name = `acid-${fmtNum(p.acid.freq)}-s${effectiveSeed()}`;
+      break;
+    case "rumble":
+      name = p.rumble.kick > 0 ? "rumble-kick" : "rumble-only";
+      break;
+    case "euclid":
+      name = `euclid-${p.euclid.kit}-s${effectiveSeed()}`;
+      break;
+    case "room":
+      name = `room-${p.room.hum_freq}hz`;
+      break;
+    case "weather":
+      name = `${p.weather.kind}-i${fmtNum(p.weather.intensity)}`;
+      break;
     case "databend": {
       const d = p.databend;
       const src = bendSource.isDemo
@@ -547,6 +784,10 @@ function suggestName() {
       else if (d.bend === "scale") name += `-${d.scale}`;
       break;
     }
+  }
+  // Tempo in the name lets a clip be matched to a set without opening it.
+  if (state.length.unit === "bars") {
+    name += `-${fmtNum(state.length.bpm)}bpm-${state.length.bars}bar`;
   }
   return state.stereo && state.mode !== "databend" ? `${name}-st` : name;
 }
@@ -721,6 +962,12 @@ function pickOne(values) {
   return values[Math.floor(Math.random() * values.length)];
 }
 
+// A random note between two MIDI numbers, in Hz, so random patches stay in tune.
+function randomNoteHz(low, high) {
+  const midi = low + Math.floor(Math.random() * (high - low + 1));
+  return Number((440 * 2 ** ((midi - 69) / 12)).toFixed(2));
+}
+
 // Full-range uniforms are almost always harsh for these — use tamed draws.
 const RANDOM_OVERRIDES = {
   "pluck.interval": () => randomBetween(0.05, 2, 0.05),
@@ -731,6 +978,23 @@ const RANDOM_OVERRIDES = {
   // log-random key meant for crackle's tone-in-Hz.
   "drum.tone": () => randomBetween(0, 1, 0.01),
   "modal.interval": () => randomBetween(0, 2, 0.05),
+  "modal.bow": () => (Math.random() < 0.6 ? 0 : randomBetween(0.3, 1, 0.01)),
+  "drone.freq": () => randomNoteHz(29, 48),
+  "freeze.transpose": () => pickOne([-24, -12, -12, -7, -5, 0, 0, 0, 7, 12]),
+  "freeze.smear": () => randomBetween(0, 60, 1),
+  "dub.freq": () => randomNoteHz(41, 57),
+  "dub.cutoff": () => logRandomBetween(200, 1500, 1),
+  "dub.resonance": () => randomBetween(0.7, 5, 0.1),
+  "dub.decay": () => logRandomBetween(0.08, 0.8, 0.01),
+  "acid.freq": () => randomNoteHz(29, 41),
+  "acid.density": () => randomBetween(0.4, 1, 0.01),
+  "acid.cutoff": () => logRandomBetween(120, 900, 1),
+  "acid.decay": () => logRandomBetween(0.06, 0.6, 0.01),
+  "rumble.tune": () => randomBetween(-4, 5, 1),
+  "rumble.kick": () => pickOne([0, 1, 1]),
+  "euclid.tune": () => randomBetween(-7, 7, 1),
+  // weather.tone is a 0-1 amount — see drum.tone above.
+  "weather.tone": () => randomBetween(0, 1, 0.01),
   "vocal.vowels": () => pickOne(VOWEL_SEQUENCES),
   // The full +/-24 range is almost always a novelty — stay near human.
   "vocal.formant_shift": () => randomBetween(-7, 7, 0.5),
@@ -822,8 +1086,19 @@ function updateGlobalControlLocks() {
   $("#btn-stereo").title = bend ? "Databend output is mono" : "Render a 2-channel stereo file";
 }
 
+// Only the length control for the chosen unit is shown.
+function updateLengthMounts() {
+  $('[data-mount="length-seconds"]').hidden = state.length.unit !== "seconds";
+  $('[data-mount="length-bars"]').hidden = state.length.unit !== "bars";
+}
+
 function setMode(mode) {
   state.mode = mode;
+  if (TEMPO_MODES.includes(mode) && state.length.unit !== "bars") {
+    state.length.unit = "bars"; // patterns only loop on whole bars
+    updateLengthMounts();
+    syncControls();
+  }
   document.querySelectorAll(".tab").forEach((t) => {
     const active = t.dataset.mode === mode;
     t.classList.toggle("active", active);
@@ -896,6 +1171,10 @@ function onParamChange() {
 /* ----------------------------- Render --------------------------------- */
 
 async function doRender() {
+  if (state.mode === "freeze" && !state.params.freeze.source) {
+    toast("Save a clip first, then freeze it");
+    return;
+  }
   if (renderAbort) renderAbort.abort();
   const abort = new AbortController();
   renderAbort = abort;
@@ -1075,6 +1354,19 @@ function renderClipList(clips) {
   list.replaceChildren();
   $("#library-empty").hidden = clips.length > 0;
   for (const clip of clips) list.appendChild(clipRow(clip));
+  refreshFreezeSources(clips);
+}
+
+function refreshFreezeSources(clips) {
+  // The API only accepts slug filenames, so skip hand-named files.
+  const names = clips.map((c) => c.filename).filter((n) => /^[a-z0-9-]+\.wav$/.test(n));
+  const select = $("#freeze-source");
+  select.replaceChildren(...names.map((n) => new Option(n, n)));
+  if (!names.length) select.add(new Option("no saved clips yet", ""));
+  const freeze = state.params.freeze;
+  if (!names.includes(freeze.source)) freeze.source = names[0] || "";
+  select.value = freeze.source;
+  refreshSuggestedName();
 }
 
 function clipRow(clip) {
@@ -1218,6 +1510,10 @@ function wire() {
     $("#noise-color-hint").textContent = NOISE_HINTS[e.target.value];
     onParamChange();
   });
+  $("#freeze-source").addEventListener("change", (e) => {
+    state.params.freeze.source = e.target.value;
+    onParamChange();
+  });
   // Databend controls (hand-written, like the noise color select)
   $("#bend-mode").addEventListener("change", (e) => {
     state.params.databend.bend = e.target.value;
@@ -1322,6 +1618,7 @@ function wire() {
   // Initial UI state
   $("#btn-auto").classList.add("active");
   updateBendMounts();
+  updateLengthMounts();
   setModeInitial();
   sizeCanvas();
   refreshSeedUI();

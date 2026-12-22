@@ -84,7 +84,7 @@ body {
 
 .tabs {
   display: grid;
-  /* Tabs auto-wrap into rows of four (12 tabs = three rows); minmax(0)
+  /* Tabs auto-wrap into rows of four (23 tabs = six rows); minmax(0)
      stops label overflow */
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 4px;

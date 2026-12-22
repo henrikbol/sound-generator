@@ -23,11 +23,16 @@ def client(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> TestClient:
     return TestClient(server.app)
 
 
+def decode_int16(raw: bytes) -> np.ndarray:
+    """Decode packed 24-bit samples, keeping the top 16 bits."""
+    return np.frombuffer(raw, dtype=np.uint8).reshape(-1, 3)[:, 1:].copy().view("<i2")
+
+
 def last_frames(wav_data: bytes, count: int) -> np.ndarray:
-    """Return the final `count` int16 frames of a WAV byte string."""
+    """Return the final `count` samples (as int16) of a WAV byte string."""
     with wave.open(BytesIO(wav_data), "rb") as wav_file:
         frames = wav_file.readframes(wav_file.getnframes())
-    return np.frombuffer(frames, dtype="<i2")[-count:]
+    return decode_int16(frames)[-count:, 0]
 
 
 @pytest.mark.parametrize(
@@ -47,6 +52,13 @@ def last_frames(wav_data: bytes, count: int) -> np.ndarray:
         "vocal",
         "choir",
         "talk",
+        "drone",
+        "dub",
+        "acid",
+        "rumble",
+        "euclid",
+        "room",
+        "weather",
     ],
 )
 def test_render_returns_valid_wav(client: TestClient, mode: str) -> None:
@@ -58,14 +70,31 @@ def test_render_returns_valid_wav(client: TestClient, mode: str) -> None:
     assert response.headers["content-type"] == "audio/wav"
     with wave.open(BytesIO(response.content), "rb") as wav_file:
         assert wav_file.getnchannels() == 1
-        assert wav_file.getsampwidth() == 2
+        assert wav_file.getsampwidth() == 3
         assert wav_file.getframerate() == SAMPLE_RATE
         assert wav_file.getnframes() == int(0.25 * SAMPLE_RATE)
 
 
 @pytest.mark.parametrize(
     "mode",
-    ["fm", "swarm", "graincloud", "pluck", "riser", "modal", "vocal", "choir", "talk"],
+    [
+        "fm",
+        "swarm",
+        "graincloud",
+        "pluck",
+        "riser",
+        "modal",
+        "vocal",
+        "choir",
+        "talk",
+        "drone",
+        "dub",
+        "acid",
+        "rumble",
+        "euclid",
+        "room",
+        "weather",
+    ],
 )
 def test_render_stereo_wav(client: TestClient, mode: str) -> None:
     response = client.post(
@@ -81,11 +110,11 @@ def test_render_stereo_wav(client: TestClient, mode: str) -> None:
     expected_frames = int(0.25 * SAMPLE_RATE)
     with wave.open(BytesIO(response.content), "rb") as wav_file:
         assert wav_file.getnchannels() == 2
-        assert wav_file.getsampwidth() == 2
+        assert wav_file.getsampwidth() == 3
         assert wav_file.getframerate() == SAMPLE_RATE
         assert wav_file.getnframes() == expected_frames
         raw = wav_file.readframes(wav_file.getnframes())
-    frames = np.frombuffer(raw, dtype="<i2").reshape(-1, 2)
+    frames = decode_int16(raw).reshape(-1, 2)
     assert frames.shape == (expected_frames, 2)
 
 
@@ -235,7 +264,7 @@ def test_adsr_release_silences_tail(client: TestClient) -> None:
     [
         pytest.param({"mode": "chiptune", "duration": 1.0}, id="unknown-mode"),
         pytest.param({"mode": "fm", "duration": 0.01}, id="duration-too-short"),
-        pytest.param({"mode": "fm", "duration": 120.0}, id="duration-too-long"),
+        pytest.param({"mode": "fm", "duration": 200.0}, id="duration-too-long"),
         pytest.param(
             {"mode": "fm", "duration": 1.0, "sample_rate": 1000}, id="bad-rate"
         ),
@@ -411,7 +440,7 @@ def test_stereo_clip_round_trip(client: TestClient, tmp_path: Path) -> None:
     assert saved["duration_seconds"] == pytest.approx(0.25, abs=0.001)
     with wave.open(str(tmp_path / "stereo-pluck.wav"), "rb") as wav_file:
         assert wav_file.getnchannels() == 2
-        assert wav_file.getsampwidth() == 2
+        assert wav_file.getsampwidth() == 3
         assert wav_file.getframerate() == SAMPLE_RATE
         assert wav_file.getnframes() == int(0.25 * SAMPLE_RATE)
 
@@ -595,7 +624,7 @@ def test_databend_render_each_bend(
     assert response.headers["content-type"] == "audio/wav"
     with wave.open(BytesIO(response.content), "rb") as wav_file:
         assert wav_file.getnchannels() == 1
-        assert wav_file.getsampwidth() == 2
+        assert wav_file.getsampwidth() == 3
         assert wav_file.getframerate() == expected_rate
 
 
@@ -747,3 +776,46 @@ def test_databend_demo_missing_404(
 ) -> None:
     monkeypatch.setattr(server, "DEMO_IMAGE_PATH", tmp_path / "missing.jpg")
     assert client.post("/api/render", json=bend_body()).status_code == 404
+
+
+FREEZE_BODY = {"mode": "freeze", "duration": 0.5, "sample_rate": SAMPLE_RATE}
+
+
+def test_freeze_renders_a_saved_clip(client: TestClient) -> None:
+    saved = client.post("/api/clips", json={"mode": "fm", "duration": 0.5, "name": "x"})
+    body = {**FREEZE_BODY, "params": {"source": saved.json()["filename"], "seed": 1}}
+    first = client.post("/api/render", json=body)
+    assert first.status_code == 200
+    assert np.abs(last_frames(first.content, 2000)).max() > 1000
+    assert client.post("/api/render", json=body).content == first.content
+
+
+@pytest.mark.parametrize(
+    ("source", "status"),
+    [("", 422), ("missing.wav", 404), ("../secret.wav", 400), ("junk.wav", 422)],
+)
+def test_freeze_rejects_unusable_sources(
+    client: TestClient, tmp_path: Path, source: str, status: int
+) -> None:
+    (tmp_path / "junk.wav").write_bytes(b"not audio")
+    response = client.post(
+        "/api/render", json={**FREEZE_BODY, "params": {"source": source}}
+    )
+    assert response.status_code == status
+
+
+def test_static_filter_keeps_a_drone_loop_seamless(client: TestClient) -> None:
+    response = client.post(
+        "/api/render",
+        json={
+            "mode": "drone",
+            "duration": 2.0,
+            "params": {"seed": 1},
+            "effects": {"filter_type": "lowpass", "cutoff": 300.0},
+        },
+    )
+    with wave.open(BytesIO(response.content), "rb") as wav_file:
+        raw = wav_file.readframes(wav_file.getnframes())
+    samples = decode_int16(raw)[:, 0].astype(float)
+    jump = abs(samples[0] - samples[-1])
+    assert jump <= 1.5 * np.max(np.abs(np.diff(samples)))

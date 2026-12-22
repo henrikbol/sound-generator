@@ -1,20 +1,40 @@
 """Command-line interface: parse arguments, synthesize, and write a WAV."""
 
 import argparse
+from collections.abc import Callable
 
+import numpy as np
+
+from sound_generator.ambient import (
+    generate_drone,
+    generate_freeze,
+    generate_room,
+    generate_weather,
+)
 from sound_generator.dsp import (
+    CHORD_VOICINGS,
     DRUM_TYPES,
+    DUB_RHYTHMS,
     FILTER_TYPES,
     GRAIN_SOURCES,
+    LOOP_MODES,
     MODAL_MATERIALS,
     NOISE_COLORS,
+    PERC_KITS,
     RISER_DIRECTIONS,
     VOICE_TYPES,
     VOWELS,
     WAVEFORMS,
+    WEATHER_KINDS,
 )
 from sound_generator.effects import apply_adsr, apply_effects
 from sound_generator.percussion import generate_drum, generate_modal
+from sound_generator.sequence import (
+    generate_acid,
+    generate_dub,
+    generate_euclid,
+    generate_rumble,
+)
 from sound_generator.textures import (
     generate_crackle,
     generate_graincloud,
@@ -29,13 +49,166 @@ from sound_generator.tones import (
     generate_random_audio,
 )
 from sound_generator.vocal import generate_choir, generate_talk, generate_vocal
-from sound_generator.wav import write_wav
+from sound_generator.wav import read_wav, write_wav
+
+# Modes declared as data: flag prefix, generator, summary, and parameters as
+# (keyword, default, help). A tuple default lists choices, first one default.
+# Every flag is --<prefix>-<keyword>; bpm comes from the global --bpm.
+_Param = tuple[str, float | tuple[str, ...], str]
+_LOOP_MODE_SPECS: dict[
+    str, tuple[str, Callable[..., np.ndarray], str, tuple[_Param, ...]]
+] = {
+    "drone": (
+        "dn",
+        generate_drone,
+        "looping PADsynth drone",
+        (
+            ("freq", 55.0, "Root frequency in Hz"),
+            (
+                "voicing",
+                ("fifth", *(v for v in CHORD_VOICINGS if v != "fifth")),
+                "Chord voicing",
+            ),
+            ("width", 20.0, "Harmonic bandwidth in cents"),
+            ("brightness", 0.3, "Harmonic brightness 0-1"),
+            ("motion", 0.5, "Slow movement depth 0-1"),
+            ("sub", 0.3, "Low sine level 0-1"),
+            ("air", 0.1, "Breath noise level 0-1"),
+        ),
+    ),
+    "freeze": (
+        "fz",
+        generate_freeze,
+        "spectral freeze of a WAV",
+        (
+            ("position", 0.3, "Point in the source to freeze 0-1"),
+            ("window", 0.5, "Length of the frozen moment in seconds"),
+            ("transpose", 0.0, "Pitch shift in semitones"),
+            ("smear", 10.0, "Spectral blur in cents"),
+            ("motion", 0.3, "Slow movement depth 0-1"),
+        ),
+    ),
+    "dub": (
+        "db",
+        generate_dub,
+        "dub-techno chord stabs",
+        (
+            ("freq", 110.0, "Root frequency in Hz"),
+            (
+                "voicing",
+                ("min9", *(v for v in CHORD_VOICINGS if v != "min9")),
+                "Chord voicing",
+            ),
+            (
+                "rhythm",
+                ("offbeat", *(v for v in DUB_RHYTHMS if v != "offbeat")),
+                "Stab rhythm; single = one-shot",
+            ),
+            ("cutoff", 500.0, "Filter cutoff in Hz"),
+            ("env", 2.0, "Filter envelope depth in octaves"),
+            ("resonance", 1.5, "Filter resonance Q"),
+            ("decay", 0.25, "Stab decay in seconds"),
+            ("detune", 12.0, "Oscillator spread in cents"),
+            ("hiss", 0.1, "Hiss level 0-1"),
+            ("variation", 0.4, "Per-stab variation 0-1"),
+        ),
+    ),
+    "acid": (
+        "ac",
+        generate_acid,
+        "acid bassline",
+        (
+            ("freq", 55.0, "Root frequency in Hz"),
+            ("density", 0.7, "How busy the pattern is 0-1"),
+            ("slide", 0.25, "Slide probability 0-1"),
+            ("accent", 0.3, "Accent probability 0-1"),
+            ("cutoff", 300.0, "Filter cutoff in Hz"),
+            ("resonance", 8.0, "Filter resonance Q"),
+            ("env", 2.5, "Filter envelope depth in octaves"),
+            ("decay", 0.2, "Filter envelope decay in seconds"),
+            ("motion", 0.3, "Slow movement depth 0-1"),
+            ("square", 0.0, "Saw to square blend 0-1"),
+        ),
+    ),
+    "rumble": (
+        "rk",
+        generate_rumble,
+        "rumble kick loop",
+        (
+            ("tune", 0.0, "Pitch offset in semitones"),
+            ("kick", 1.0, "Kick level 0-1; 0 = rumble only"),
+            ("rumble", 0.6, "Rumble level 0-1"),
+            ("decay", 0.4, "Kick and rumble length 0-1"),
+            ("tone", 110.0, "Rumble lowpass corner in Hz"),
+            ("drive", 0.4, "Rumble saturation 0-1"),
+            ("groove", 0.4, "16th-note level variation 0-1"),
+        ),
+    ),
+    "euclid": (
+        "eu",
+        generate_euclid,
+        "euclidean percussion loop",
+        (
+            ("kit", ("wood", *(v for v in PERC_KITS if v != "wood")), "Percussion kit"),
+            ("density", 0.5, "How busy the pattern is 0-1"),
+            ("swing", 0.2, "Swing 0-1"),
+            ("evolve", 0.3, "Chance per bar that a layer changes 0-1"),
+            ("humanize", 0.4, "Hit-level variation 0-1"),
+            ("tune", 0.0, "Pitch offset in semitones"),
+            ("decay", 0.3, "Hit ring time 0-1"),
+        ),
+    ),
+    "room": (
+        "rm",
+        generate_room,
+        "tape and room bed",
+        (
+            ("hiss", 0.4, "Hiss level 0-1"),
+            ("hum", 0.3, "Mains hum level 0-1"),
+            ("hum_freq", 50.0, "Mains frequency in Hz"),
+            ("rumble", 0.4, "Rumble level 0-1"),
+            ("wow", 0.3, "Tape instability 0-1"),
+        ),
+    ),
+    "weather": (
+        "we",
+        generate_weather,
+        "rain, wind, or water",
+        (
+            (
+                "kind",
+                ("rain", *(v for v in WEATHER_KINDS if v != "rain")),
+                "Weather type",
+            ),
+            ("intensity", 0.5, "Intensity 0-1"),
+            ("tone", 0.5, "Dark to bright 0-1"),
+            ("motion", 0.5, "Slow movement depth 0-1"),
+        ),
+    ),
+}
 
 
 def main() -> None:
     """Parse arguments, generate the requested audio, and write the WAV file."""
     parser = argparse.ArgumentParser(description="Generate a sound file.")
-    parser.add_argument("duration", type=float, help="Length of the audio in seconds")
+    parser.add_argument(
+        "duration",
+        type=float,
+        nargs="?",
+        help="Length of the audio in seconds; omit it when using --bars",
+    )
+    parser.add_argument(
+        "--bars",
+        type=float,
+        default=None,
+        help="Length in 4/4 bars at --bpm, instead of seconds",
+    )
+    parser.add_argument(
+        "--bpm",
+        type=float,
+        default=122.0,
+        help="Tempo for --bars and the sequenced modes (default: 122)",
+    )
     parser.add_argument(
         "--output", default="output.wav", help="Output filename (default: output.wav)"
     )
@@ -65,6 +238,9 @@ def main() -> None:
     mode.add_argument("--vocal", action="store_true", help="Use formant vowel synth")
     mode.add_argument("--choir", action="store_true", help="Use FOF granular choir")
     mode.add_argument("--talk", action="store_true", help="Use text-driven babble")
+
+    for name, (_, _, summary, _) in _LOOP_MODE_SPECS.items():
+        mode.add_argument(f"--{name}", action="store_true", help=f"Use {summary}")
 
     parser.add_argument("--stereo", action="store_true", help="Render stereo output")
 
@@ -406,6 +582,13 @@ def main() -> None:
         metavar="S",
         help="Seconds between strikes; 0 = single strike (default: 0)",
     )
+    parser.add_argument(
+        "--md-bow",
+        type=float,
+        default=0.0,
+        metavar="B",
+        help="Modal excitation: 0 struck, 1 bowed pad (default: 0)",
+    )
 
     # Vocal parameters
     parser.add_argument(
@@ -617,6 +800,30 @@ def main() -> None:
         help="Talk per-period pitch and level irregularity 0-1 (default: 0.05)",
     )
 
+    parser.add_argument(
+        "--fz-source",
+        metavar="WAV",
+        help="PCM WAV file for freeze mode (required by --freeze)",
+    )
+    for name, (prefix, _, _, params) in _LOOP_MODE_SPECS.items():
+        for key, default, description in params:
+            flag = f"--{prefix}-{key.replace('_', '-')}"
+            if isinstance(default, tuple):
+                parser.add_argument(
+                    flag,
+                    choices=default,
+                    default=default[0],
+                    help=f"{name.capitalize()}: {description} (default: {default[0]})",
+                )
+            else:
+                parser.add_argument(
+                    flag,
+                    type=float,
+                    default=default,
+                    metavar="X",
+                    help=f"{name.capitalize()}: {description} (default: {default:g})",
+                )
+
     # Effects chain (applies to any mode; defaults are a no-op)
     parser.add_argument(
         "--drive",
@@ -725,8 +932,39 @@ def main() -> None:
     )
 
     args = parser.parse_args()
+    if (args.duration is None) == (args.bars is None):
+        parser.error("give either a duration in seconds or --bars")
+    if args.bpm <= 0:
+        parser.error("--bpm must be positive")
+    if args.bars is not None:
+        args.duration = args.bars * 240.0 / args.bpm
+    if args.freeze and not args.fz_source:
+        parser.error("--freeze needs --fz-source")
 
-    if args.bytebeat:
+    loop_mode = next((name for name in _LOOP_MODE_SPECS if getattr(args, name)), None)
+    if loop_mode is not None:
+        prefix, generator, _, params = _LOOP_MODE_SPECS[loop_mode]
+        options = {key: getattr(args, f"{prefix}_{key}") for key, _, _ in params}
+        settings = " ".join(f"{key}={value}" for key, value in options.items())
+        print(
+            f"Generating {args.duration:g}s {loop_mode} ({settings}) "
+            f"at {args.sample_rate} Hz..."
+        )
+        if loop_mode in ("dub", "acid", "rumble", "euclid"):
+            options["bpm"] = args.bpm
+        if loop_mode == "freeze":
+            try:
+                options["source"], options["source_rate"] = read_wav(args.fz_source)
+            except (OSError, ValueError) as error:
+                parser.error(f"cannot read --fz-source: {error}")
+        samples = generator(
+            args.duration,
+            args.sample_rate,
+            **options,
+            seed=args.seed,
+            stereo=args.stereo,
+        )
+    elif args.bytebeat:
         print(
             f"Generating {args.duration}s bytebeat (a={args.bb_a} b={args.bb_b} "
             f"c={args.bb_c} d={args.bb_d}) at {args.sample_rate} Hz..."
@@ -887,6 +1125,7 @@ def main() -> None:
             decay=args.md_decay,
             brightness=args.md_brightness,
             interval=args.md_interval,
+            bow=args.md_bow,
             seed=args.seed,
             stereo=args.stereo,
         )
@@ -985,6 +1224,7 @@ def main() -> None:
         formant=args.formant,
         formant_amount=args.formant_amount,
         formant_shift=args.formant_shift,
+        loop=loop_mode in LOOP_MODES or (args.modal and args.md_bow > 0),
     )
     samples = apply_adsr(
         samples,
